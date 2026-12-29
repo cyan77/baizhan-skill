@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('nav item hover preserves the selected and unselected colors',
+  testWidgets('nav item has a static selected color without interaction effects',
       (tester) async {
     var selected = false;
     await tester.pumpWidget(MaterialApp(
@@ -26,12 +26,26 @@ void main() {
       ),
     ));
     final nav = find.byType(NavItem);
-    final background =
-        find.descendant(of: nav, matching: find.byType(AnimatedContainer));
-    Color? color() => (tester.widget<AnimatedContainer>(background).decoration
-            as BoxDecoration)
-        .color;
+    final inkWell = find.descendant(of: nav, matching: find.byType(InkWell));
+    final surface = tester.widget<InkWell>(inkWell);
+    Color? color() =>
+        ((tester.widget<InkWell>(inkWell).child as Container).decoration
+                as BoxDecoration)
+            .color;
 
+    expect(
+        find.descendant(of: nav, matching: find.byType(AnimatedContainer)),
+        findsNothing);
+    expect(surface.splashFactory, NoSplash.splashFactory);
+    for (final state in [
+      WidgetState.hovered,
+      WidgetState.pressed,
+      WidgetState.focused
+    ]) {
+      expect(surface.overlayColor!.resolve({state}), Colors.transparent);
+    }
+    expect(surface.highlightColor, Colors.transparent);
+    expect(surface.focusColor, Colors.transparent);
     expect(color(), Colors.transparent);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
@@ -39,8 +53,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(color(), Colors.transparent);
 
-    await tester.tap(nav);
-    await tester.pumpAndSettle();
+    await mouse.down(tester.getCenter(nav));
+    await tester.pump();
+    expect(color(), Colors.transparent);
+    await mouse.up();
+    await tester.pump();
     expect(color(), selectedSurface);
     await mouse.moveTo(Offset.zero);
     await tester.pumpAndSettle();

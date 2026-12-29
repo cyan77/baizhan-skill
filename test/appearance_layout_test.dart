@@ -6,6 +6,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('desktop title remains in place while content scrolls',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PageBody(
+                title: '测试页面',
+                child: Column(children: [
+                  for (var index = 0; index < 30; index++)
+                    SizedBox(height: 60, child: Text('数据 $index'))
+                ])))));
+    final title = find.text('测试页面');
+    final before = tester.getTopLeft(title);
+    await tester.drag(
+        find.byType(SingleChildScrollView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(title), before);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('metric cards keep their values readable and remain actionable',
       (tester) async {
     var tapped = false;

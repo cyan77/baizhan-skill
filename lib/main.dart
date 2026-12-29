@@ -32,10 +32,11 @@ const navy = Color(0xffffffff);
 // interaction, selected states and the game's existing skill categories.
 const ink = Color(0xff222831);
 const muted = Color(0xff626e7c);
-const canvas = Color(0xfff8f9fa);
-const line = Color(0xffe2e6eb);
-const gridLine = Color(0xffedf0f3);
-const softSurface = Color(0xfff5f6f8);
+const canvas = Color(0xfffcfcfc);
+const sidebarSurface = Color(0xfff4f5f5);
+const line = Color(0xffe5e7e8);
+const gridLine = Color(0xffedf0ef);
+const softSurface = Color(0xfff5f6f6);
 const selectedSurface = Color(0xffeaf3ef);
 const teal = Color(0xff307866);
 const staminaAccent = Color(0xff517e78);
@@ -2552,6 +2553,8 @@ class _BattleSkillsAppState extends State<BattleSkillsApp> {
         theme: ThemeData(
             useMaterial3: true,
             scaffoldBackgroundColor: canvas,
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
             colorScheme: ColorScheme.fromSeed(seedColor: teal, brightness: Brightness.light)
                 .copyWith(
                     primary: teal,
@@ -2800,8 +2803,8 @@ class Shell extends StatelessWidget {
             body: SafeArea(
                 child: wide
                     ? Row(children: [
-                        SideNav(store: store),
-                        Expanded(child: content)
+                        RepaintBoundary(child: SideNav(store: store)),
+                        Expanded(child: RepaintBoundary(child: content))
                       ])
                     : content),
             bottomNavigationBar: wide
@@ -2950,12 +2953,12 @@ class SideNav extends StatelessWidget {
     return Container(
         width: 196,
         decoration: const BoxDecoration(
-            color: Colors.white,
+            color: sidebarSurface,
             border: Border(right: BorderSide(color: line))),
-        padding: const EdgeInsets.fromLTRB(12, 22, 12, 16),
+        padding: const EdgeInsets.fromLTRB(12, 18, 12, 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 4, 28),
+              padding: const EdgeInsets.fromLTRB(9, 0, 4, 24),
               child: Row(children: [
                 Container(
                     width: 30,
@@ -2971,9 +2974,10 @@ class SideNav extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            color: ink, fontSize: 16, fontWeight: FontWeight.w700)))
+                            color: ink, fontSize: 15, fontWeight: FontWeight.w600)))
               ])),
           ...items.map((item) => NavItem(
+              key: ValueKey(item.id),
               label: store.navigationLabels[item.id] ?? item.label,
               icon: item.icon,
               selected: store.page == item.page ||
@@ -2982,7 +2986,7 @@ class SideNav extends StatelessWidget {
               onTap: () => store.setPage(item.page))),
           const Spacer(),
           const Divider(),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Text(
               '${store.activeCharacters.length} 个角色 · ${store.bosses.length} 个首领',
               style: const TextStyle(color: muted, fontSize: 12)),
@@ -3021,18 +3025,19 @@ class NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 3),
       child: InkWell(
           mouseCursor: SystemMouseCursors.click,
           borderRadius: BorderRadius.circular(8),
           onTap: onTap,
+          splashFactory: NoSplash.splashFactory,
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           splashColor: Colors.transparent,
           highlightColor: Colors.transparent,
           hoverColor: Colors.transparent,
-          focusColor: selectedSurface,
-          child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 11),
+          focusColor: Colors.transparent,
+          child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
               decoration: BoxDecoration(
                   color: selected ? selectedSurface : Colors.transparent,
                   borderRadius: BorderRadius.circular(8)),
@@ -3048,13 +3053,7 @@ class NavItem extends StatelessWidget {
                             fontSize: 13,
                             fontWeight:
                                 selected ? FontWeight.w600 : FontWeight.w400))),
-                if (selected)
-                  Container(
-                      width: 3,
-                      height: 16,
-                      decoration: BoxDecoration(
-                          color: teal,
-                          borderRadius: BorderRadius.circular(2)))
+                const SizedBox(width: 3)
               ]))));
 }
 
@@ -3188,27 +3187,29 @@ class _PageBodyState extends State<PageBody> {
 
   @override
   Widget build(BuildContext context) {
+    Widget pageHeader([double? width]) => SizedBox(
+        width: width,
+        child: LayoutBuilder(builder: (context, constraints) {
+          final title = Text(widget.title!,
+              style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                  height: 1.25));
+          if (constraints.maxWidth < 440 && widget.action != null) {
+            return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [title, const SizedBox(height: 8), widget.action!]);
+          }
+          return Row(children: [
+            Expanded(child: title),
+            if (widget.action != null) widget.action!
+          ]);
+        }));
+
     Widget pageContent([double? width]) =>
         Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (widget.title != null)
-            SizedBox(
-                width: width,
-                child: LayoutBuilder(builder: (context, constraints) {
-                  final title = Text(widget.title!,
-                      style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: ink));
-                  if (constraints.maxWidth < 440 && widget.action != null) {
-                    return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [title, const SizedBox(height: 8), widget.action!]);
-                  }
-                  return Row(children: [
-                    Expanded(child: title),
-                    if (widget.action != null) widget.action!
-                  ]);
-                })),
+          if (widget.title != null) pageHeader(width),
           if (widget.title != null) const SizedBox(height: 18),
           widget.child
         ]);
@@ -3217,13 +3218,34 @@ class _PageBodyState extends State<PageBody> {
       return LayoutBuilder(builder: (context, constraints) {
         final compact = constraints.maxWidth < 640;
         final horizontal = compact ? 16.0 : 26.0;
-        return SingleChildScrollView(
-            controller: verticalController,
-            clipBehavior: Clip.none,
-            padding: EdgeInsets.fromLTRB(horizontal, compact ? 16 : 24,
-                horizontal, 30),
-            child: _PageVerticalScrollScope(
-                controller: verticalController, child: pageContent()));
+        if (compact || widget.title == null || !constraints.hasBoundedHeight) {
+          return SingleChildScrollView(
+              controller: verticalController,
+              clipBehavior: Clip.hardEdge,
+              padding: EdgeInsets.fromLTRB(horizontal, compact ? 16 : 24,
+                  horizontal, 30),
+              child: _PageVerticalScrollScope(
+                  controller: verticalController, child: pageContent()));
+        }
+        return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                  constraints: const BoxConstraints(minHeight: 66),
+                  padding: EdgeInsets.symmetric(
+                      horizontal: horizontal, vertical: 12),
+                  alignment: Alignment.centerLeft,
+                  decoration: const BoxDecoration(
+                      color: canvas,
+                      border: Border(bottom: BorderSide(color: gridLine))),
+                  child: pageHeader()),
+              Expanded(
+                  child: SingleChildScrollView(
+                      controller: verticalController,
+                      padding: EdgeInsets.fromLTRB(horizontal, 18, horizontal, 30),
+                      child: _PageVerticalScrollScope(
+                          controller: verticalController, child: widget.child)))
+            ]);
       });
     }
 
@@ -4720,8 +4742,7 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                       onDoubleTap: () => showCharacterDialog(
                           context, widget.store, character: character),
                       borderRadius: BorderRadius.circular(10),
-                      child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
+                      child: Container(
                           width: characterWidth,
                           padding: const EdgeInsets.symmetric(
                               horizontal: 12, vertical: 10),
@@ -4729,7 +4750,7 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                               color: active
                                   ? selectedSurface
                                   : Colors.white,
-                              border: Border.all(color: active ? teal : line),
+                              border: Border.all(color: active ? const Color(0xffb7d7cc) : line),
                               borderRadius: BorderRadius.circular(10)),
                           child: Row(children: [
                             MindAvatar(character: character),
@@ -5089,8 +5110,7 @@ class CharacterPage extends StatelessWidget {
                 return InkWell(
                     onTap: () => store.selectCharacter(character.id),
                     borderRadius: BorderRadius.circular(10),
-                    child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
+                    child: Container(
                         width: 156,
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 10),
@@ -5098,7 +5118,7 @@ class CharacterPage extends StatelessWidget {
                             color: active
                                 ? selectedSurface
                                 : Colors.white,
-                            border: Border.all(color: active ? teal : line),
+                            border: Border.all(color: active ? const Color(0xffb7d7cc) : line),
                             borderRadius: BorderRadius.circular(10)),
                         child: Row(children: [
                           MindAvatar(character: character),
@@ -6254,6 +6274,76 @@ class _FeaturedSkillProgressCardState
   }
 }
 
+/// Quiet, stationary tabs for switching views within a page.
+class _ViewTabs<T> extends StatelessWidget {
+  const _ViewTabs({
+    required this.segments,
+    required this.selected,
+    required this.onSelectionChanged,
+  });
+
+  final List<ButtonSegment<T>> segments;
+  final Set<T> selected;
+  final ValueChanged<Set<T>> onSelectionChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: line))),
+      child: Wrap(
+          children: [
+            for (final segment in segments)
+              Semantics(
+                  selected: selected.contains(segment.value),
+                  button: true,
+                  child: InkWell(
+                      mouseCursor: SystemMouseCursors.click,
+                      splashFactory: NoSplash.splashFactory,
+                      overlayColor: const WidgetStatePropertyAll(
+                          Colors.transparent),
+                      hoverColor: Colors.transparent,
+                      highlightColor: Colors.transparent,
+                      focusColor: Colors.transparent,
+                      onTap: segment.enabled
+                          ? () => onSelectionChanged({segment.value})
+                          : null,
+                      child: Container(
+                          decoration: BoxDecoration(
+                              border: Border(
+                                  bottom: BorderSide(
+                                      width: 2,
+                                      color: selected.contains(segment.value)
+                                          ? teal
+                                          : Colors.transparent))),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 13, vertical: 10),
+                          child: DefaultTextStyle(
+                              style: TextStyle(
+                                  color: selected.contains(segment.value)
+                                      ? teal
+                                      : muted,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500),
+                              child: IconTheme(
+                                  data: IconThemeData(
+                                      color: selected.contains(segment.value)
+                                          ? teal
+                                          : muted,
+                                      size: 17),
+                                  child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (segment.icon != null) ...[
+                                          segment.icon!,
+                                          const SizedBox(width: 7)
+                                        ],
+                                        if (segment.label != null)
+                                          segment.label!
+                                      ]))))))
+          ]));
+}
+
 class FeaturedSkillsPage extends StatefulWidget {
   const FeaturedSkillsPage({required this.store, super.key});
   final SkillStore store;
@@ -6284,7 +6374,7 @@ class _FeaturedSkillsPageState extends State<FeaturedSkillsPage> {
             style: TextStyle(
                 color: important ? ink : purple, fontWeight: FontWeight.w700)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SegmentedButton<int>(
+          _ViewTabs<int>(
               segments: const [
                 ButtonSegment(
                     value: 0,
@@ -6298,7 +6388,6 @@ class _FeaturedSkillsPageState extends State<FeaturedSkillsPage> {
               selected: {
                 selectedTab
               },
-              showSelectedIcon: false,
               onSelectionChanged: (value) => setState(() {
                     selectedTab = value.first;
                     store.featuredSkillsTab = selectedTab;
@@ -6516,7 +6605,7 @@ class _AllSkillsPageState extends State<AllSkillsPage> {
             '${showBossProgress ? progressBosses.length : visibleBosses.length} 个首领',
             style: const TextStyle(color: teal, fontWeight: FontWeight.w600)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SegmentedButton<bool>(
+          _ViewTabs<bool>(
               segments: const [
                 ButtonSegment(
                     value: false,
@@ -6530,7 +6619,6 @@ class _AllSkillsPageState extends State<AllSkillsPage> {
               selected: {
                 showBossProgress
               },
-              showSelectedIcon: false,
               onSelectionChanged: (value) => setState(() {
                     showBossProgress = value.first;
                     _progressEntries.clear();
@@ -7385,66 +7473,70 @@ class SettingsPage extends StatelessWidget {
   Widget build(BuildContext context) => PageBody(
       title: '设置',
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _SettingCard(
-            icon: store.themeMode == ThemeMode.dark
-                ? Icons.dark_mode_outlined
-                : Icons.light_mode_outlined,
-            title: '外观模式',
-            subtitle: '浅色、深色，或自动跟随系统设置',
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(themeModeLabel(store.themeMode),
-                  style: const TextStyle(color: muted, fontSize: 12)),
-              const SizedBox(width: 4),
-              const Icon(Icons.chevron_right, color: muted, size: 20)
-            ]),
-            onTap: () => _selectThemeMode(context)),
-        const SizedBox(height: 10),
-        _SettingCard(
-            icon: Icons.image_outlined,
-            title: '魔盒图标',
-            subtitle: '已匹配 ${store.matchedBossIconCount} 个首领 · ${store.matchedSkillIconCount} 个技能'
-                '${store.jx3boxIconMessage == null ? '' : ' · ${store.jx3boxIconMessage}'}',
-            trailing: store.jx3boxIconsBusy
-                ? const SizedBox(width: 16, height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Text('更新', style: TextStyle(color: teal, fontSize: 12)),
-            onTap: () => unawaited(store.refreshJx3boxIcons())),
-        const SizedBox(height: 10),
-        _SettingCard(
-            icon: Icons.folder_open_outlined,
-            title: '本地数据位置',
-            subtitle: store.localDataLocationLabel(),
-            trailing: Text(store.localDataMigrationPending ? '重试' : '修改',
-                style: const TextStyle(color: teal, fontSize: 12)),
-            onTap: () => _selectLocalDataPath(context)),
-        const SizedBox(height: 10),
-        _SettingCard(
-            icon: Icons.view_sidebar_outlined,
-            title: '导航栏配置',
-            subtitle: '选择左侧显示的页面，并拖动调整顺序',
-            onTap: () => _configureNavigation(context)),
-        const SizedBox(height: 10),
-        _SettingCard(
-            icon: Icons.cloud_sync_outlined,
-            title: '同步与备份',
-            subtitle: store.syncConfig?.isValid == true
-                ? store.syncMessage ?? 'WebDAV 已配置 · 点击进入管理'
-                : '本地备份、WebDAV 同步与远程恢复',
-            onTap: () => store.setPage(7)),
-        const SizedBox(height: 10),
-        _SettingCard(
-            icon: Icons.groups_outlined,
-            title: '角色管理',
-            subtitle: '${store.activeCharacters.length} 个角色 · 添加、编辑或删除角色',
-            onTap: () => store.setPage(5)),
-        const SizedBox(height: 10),
-        _SettingCard(
-            icon: Icons.edit_note_outlined,
-            title: '首领管理',
-            subtitle: '${store.bosses.length} 个首领 · 查看属性和所属技能',
-            onTap: () => store.setPage(6)),
-        const SizedBox(height: 10),
-        const _UpdateSettingCard(),
+        CardShell(
+            padding: EdgeInsets.zero,
+            child: Column(children: [
+              _SettingCard(
+                  icon: store.themeMode == ThemeMode.dark
+                      ? Icons.dark_mode_outlined
+                      : Icons.light_mode_outlined,
+                  title: '外观模式',
+                  subtitle: '浅色、深色，或自动跟随系统设置',
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(themeModeLabel(store.themeMode),
+                        style: const TextStyle(color: muted, fontSize: 12)),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.chevron_right, color: muted, size: 20)
+                  ]),
+                  onTap: () => _selectThemeMode(context)),
+              const Divider(height: 1, color: gridLine),
+              _SettingCard(
+                  icon: Icons.image_outlined,
+                  title: '魔盒图标',
+                  subtitle: '已匹配 ${store.matchedBossIconCount} 个首领 · ${store.matchedSkillIconCount} 个技能'
+                      '${store.jx3boxIconMessage == null ? '' : ' · ${store.jx3boxIconMessage}'}',
+                  trailing: store.jx3boxIconsBusy
+                      ? const SizedBox(width: 16, height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('更新', style: TextStyle(color: teal, fontSize: 12)),
+                  onTap: () => unawaited(store.refreshJx3boxIcons())),
+              const Divider(height: 1, color: gridLine),
+              _SettingCard(
+                  icon: Icons.folder_open_outlined,
+                  title: '本地数据位置',
+                  subtitle: store.localDataLocationLabel(),
+                  trailing: Text(store.localDataMigrationPending ? '重试' : '修改',
+                      style: const TextStyle(color: teal, fontSize: 12)),
+                  onTap: () => _selectLocalDataPath(context)),
+              const Divider(height: 1, color: gridLine),
+              _SettingCard(
+                  icon: Icons.view_sidebar_outlined,
+                  title: '导航栏配置',
+                  subtitle: '选择左侧显示的页面，并拖动调整顺序',
+                  onTap: () => _configureNavigation(context)),
+              const Divider(height: 1, color: gridLine),
+              _SettingCard(
+                  icon: Icons.cloud_sync_outlined,
+                  title: '同步与备份',
+                  subtitle: store.syncConfig?.isValid == true
+                      ? store.syncMessage ?? 'WebDAV 已配置 · 点击进入管理'
+                      : '本地备份、WebDAV 同步与远程恢复',
+                  onTap: () => store.setPage(7)),
+              const Divider(height: 1, color: gridLine),
+              _SettingCard(
+                  icon: Icons.groups_outlined,
+                  title: '角色管理',
+                  subtitle: '${store.activeCharacters.length} 个角色 · 添加、编辑或删除角色',
+                  onTap: () => store.setPage(5)),
+              const Divider(height: 1, color: gridLine),
+              _SettingCard(
+                  icon: Icons.edit_note_outlined,
+                  title: '首领管理',
+                  subtitle: '${store.bosses.length} 个首领 · 查看属性和所属技能',
+                  onTap: () => store.setPage(6)),
+              const Divider(height: 1, color: gridLine),
+              const _UpdateSettingCard(),
+            ])),
         const SizedBox(height: 16),
         const AppVersionText()
       ]));
@@ -7654,16 +7746,14 @@ class _SettingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
+      mouseCursor: SystemMouseCursors.click,
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
       child: Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          decoration: BoxDecoration(
-              color: Colors.white,
-              border: Border.all(color: line),
-              borderRadius: BorderRadius.circular(10)),
           child: Row(children: [
-            Icon(icon, color: teal, size: 20),
+            Icon(icon, color: muted, size: 20),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
@@ -8323,10 +8413,16 @@ class MetricCard extends StatelessWidget {
           color: Colors.white,
           shape: RoundedRectangleBorder(
               side: const BorderSide(color: line),
-              borderRadius: BorderRadius.circular(10)),
+              borderRadius: BorderRadius.circular(8)),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
               onTap: onTap,
+              mouseCursor: onTap == null
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.click,
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: Colors.transparent,
+              splashColor: Colors.transparent,
               child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -8371,7 +8467,7 @@ class CardShell extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(color: line)),
       child: child);
 }
