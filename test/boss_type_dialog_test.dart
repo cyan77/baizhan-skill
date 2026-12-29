@@ -893,8 +893,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('编辑预览首领'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('3 重').last);
     await tester.tap(find.text('3 重').last);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('8 重').last);
     await tester.tap(find.text('8 重').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('关闭预览'));
@@ -961,8 +963,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('2 重'), findsOneWidget);
+    await tester.ensureVisible(find.text('2 重').first);
     await tester.tap(find.text('2 重').first);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('8 重').last);
     await tester.tap(find.text('8 重').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存'));

@@ -3368,6 +3368,7 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
   double _menuHeight = 0;
   double _menuWidth = 0;
   double _menuOffsetX = 0;
+  double _menuOffsetY = 49;
 
   @override
   void initState() {
@@ -3405,47 +3406,36 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
     if (_menuController.isShowing) _menuController.hide();
   }
 
-  double _spaceBelow() {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null) return 0;
-    final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
-    return MediaQuery.sizeOf(context).height -
-        MediaQuery.viewPaddingOf(context).bottom -
-        bottom -
-        14;
-  }
-
-  Future<void> _toggleMenu() async {
+  void _toggleMenu() {
     if (_menuController.isShowing) {
       _closeMenu();
       return;
     }
-    if (_spaceBelow() < 120) {
-      await Scrollable.ensureVisible(context,
-          alignment: 0.15,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut);
-      if (!mounted) return;
-    }
-    _menuHeight = math.min(math.min(widget.values.length * 44.0 + 12, 300.0),
-        math.max(0.0, _spaceBelow()));
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final media = MediaQuery.of(context);
+    final top = box.localToGlobal(Offset.zero).dy;
+    final bottom = top + box.size.height;
+    final below = math.max(0.0, media.size.height -
+        math.max(media.viewPadding.bottom, media.viewInsets.bottom) -
+        bottom - 14);
+    final above = math.max(0.0, top - media.viewPadding.top - 14);
+    final desired = math.min(widget.values.length * 44.0 + 12, 300.0);
+    final openAbove = below < desired && above > below;
+    _menuHeight = math.min(desired, openAbove ? above : below);
     if (_menuHeight < 1) return;
+    _menuOffsetY = openAbove ? -_menuHeight - 7 : box.size.height + 7;
     _menuWidth = _filterMenuWidth(context,
         triggerWidth: widget.width,
         labels: widget.values.map(widget.itemLabel),
         searchable: widget.searchable,
         hasIcons: widget.itemIcon != null);
-    final box = context.findRenderObject() as RenderBox?;
-    if (box != null) {
-      final left = box.localToGlobal(Offset.zero).dx;
-      final preferredLeft = left + (widget.width - _menuWidth) / 2;
-      final maxLeft =
-          math.max(12.0, MediaQuery.sizeOf(context).width - _menuWidth - 12.0);
-      final clampedLeft = preferredLeft.clamp(12.0, maxLeft).toDouble();
-      _menuOffsetX = clampedLeft - left;
-    } else {
-      _menuOffsetX = (widget.width - _menuWidth) / 2;
-    }
+    final left = box.localToGlobal(Offset.zero).dx;
+    final preferredLeft = left + (widget.width - _menuWidth) / 2;
+    final maxLeft =
+        math.max(12.0, media.size.width - _menuWidth - 12.0);
+    final clampedLeft = preferredLeft.clamp(12.0, maxLeft).toDouble();
+    _menuOffsetX = clampedLeft - left;
     _menuController.show();
   }
 
@@ -3465,7 +3455,7 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
       CompositedTransformFollower(
           link: _layerLink,
           showWhenUnlinked: false,
-          offset: Offset(_menuOffsetX, 49),
+          offset: Offset(_menuOffsetX, _menuOffsetY),
           child: SizedBox(
               width: _menuWidth,
               height: _menuHeight,
@@ -4886,33 +4876,49 @@ class _CharacterManagementRow extends StatelessWidget {
                 (levels.length * store.maxSkillRank))
             .clamp(0.0, 1.0)
             .toDouble();
+    final spirit = StatPill(
+        label: '精神 ${formatNumber(store.stat(character.id, true))}');
+    final stamina = StatPill(
+        label: '耐力 ${formatNumber(store.stat(character.id, false))}');
+    final progressBar = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${(progress * 100).round()}% 技能重数进度',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: muted, fontSize: 11)),
+          const SizedBox(height: 4),
+          ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 4,
+                  backgroundColor: line,
+                  color: character.archived ? muted : teal))
+        ]);
+    if (compact) {
+      return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Expanded(child: spirit),
+              const SizedBox(width: 7),
+              Expanded(child: stamina)
+            ]),
+            const SizedBox(height: 4),
+            progressBar
+          ]);
+    }
     return Wrap(
         spacing: 7,
         runSpacing: 5,
-        alignment: compact ? WrapAlignment.start : WrapAlignment.end,
+        alignment: WrapAlignment.end,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          StatPill(label: '精神 ${formatNumber(store.stat(character.id, true))}'),
-          StatPill(label: '耐力 ${formatNumber(store.stat(character.id, false))}'),
-          SizedBox(
-              width: 116,
-              child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('${(progress * 100).round()}% 技能重数进度',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: muted, fontSize: 11)),
-                    const SizedBox(height: 4),
-                    ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 4,
-                            backgroundColor: line,
-                            color: character.archived ? muted : teal))
-                  ]))
+          spirit,
+          stamina,
+          SizedBox(width: 116, child: progressBar)
         ]);
   }
 
@@ -7059,20 +7065,8 @@ class _AllSkillsTableState extends State<_AllSkillsTable> {
                         : bossCollectionProgress(
                             widget.store, widget.character!, boss);
                     final multiplier = progress == null
-                        ? 0
-                        : const [
-                            0,
-                            1,
-                            2,
-                            3,
-                            4,
-                            5,
-                            7,
-                            10,
-                            15,
-                            22.5,
-                            33.75
-                          ][progress.completedRank];
+                        ? 0.0
+                        : widget.store._multiplier(progress.completedRank);
                     return InkWell(
                         onTap: () => setState(() {
                               if (!_expandedBossIds.add(boss.id)) {
@@ -8410,6 +8404,8 @@ class StatPill extends StatelessWidget {
           color: softSurface,
           borderRadius: BorderRadius.circular(7)),
       child: Text(label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(
               color: muted, fontSize: 11, fontWeight: FontWeight.w700)));
 }
@@ -8588,6 +8584,19 @@ Future<void> showSkillDialog(
                   ])));
 }
 
+Future<void> _showControllerDialog({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final route = DialogRoute<void>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: builder);
+  await navigator.push(route);
+  await route.completed;
+}
+
 Future<void> showImportantDialog(BuildContext context, SkillStore store) async {
   final skillNames = store.bosses
       .expand((boss) => boss.skills)
@@ -8597,7 +8606,7 @@ Future<void> showImportantDialog(BuildContext context, SkillStore store) async {
     ..sort();
   final controller = TextEditingController();
   String? errorText;
-  await showDialog<void>(
+  await _showControllerDialog(
       context: context,
       builder: (context) => StatefulBuilder(
           builder: (context, setState) => AlertDialog(
@@ -8701,7 +8710,7 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
       }
     }
   }
-  await showDialog<void>(
+  await _showControllerDialog(
       context: context,
       builder: (context) => StatefulBuilder(
           builder: (context, setState) => AlertDialog(
@@ -9053,8 +9062,6 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                             : null,
                         child: const Text('保存'))
                   ])));
-  // Wait for the dialog route's exit animation before releasing controllers.
-  await Future<void>.delayed(const Duration(milliseconds: 300));
   name.dispose();
   swapPoints.dispose();
 }
