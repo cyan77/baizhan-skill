@@ -8,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image/image.dart' as img;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pp_ocr/pp_ocr.dart';
@@ -15,21 +16,31 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'filter_snapshot.dart';
+import 'jx3box_icons.dart';
 import 'boss_catalog_service.dart';
 import 'character_excel_import.dart';
 import 'seed_data.dart';
+import 'season_bosses.dart';
+import 'school_icon_specs.dart';
 import 'sync_service.dart';
 import 'theme_settings.dart';
+import 'training_book.dart';
 import 'update_service.dart';
 
 const navy = Color(0xffffffff);
-const ink = Color(0xff26332f);
-const muted = Color(0xff76857f);
-const canvas = Color(0xffffffff);
-const line = Color(0xffe4eae7);
-const teal = Color(0xff3c8c72);
-const purple = Color(0xff8d54c7);
-const gold = Color(0xffb56a18);
+// Neutral surfaces for dense data views; accent colors are reserved for
+// interaction, selected states and the game's existing skill categories.
+const ink = Color(0xff222831);
+const muted = Color(0xff626e7c);
+const canvas = Color(0xfff8f9fa);
+const line = Color(0xffe2e6eb);
+const gridLine = Color(0xffedf0f3);
+const softSurface = Color(0xfff5f6f8);
+const selectedSurface = Color(0xffeaf3ef);
+const teal = Color(0xff307866);
+const staminaAccent = Color(0xff517e78);
+const purple = Color(0xff7856a5);
+const gold = Color(0xffa06a2b);
 const formLabelStyle = TextStyle(
     color: muted, fontSize: 12, fontWeight: FontWeight.w400, height: 1.1);
 
@@ -356,6 +367,11 @@ void main() async {
   final store = SkillStore();
   await store.load();
   runApp(BattleSkillsApp(store: store));
+  // Icon metadata loads independently of all local character and skill data.
+  if (store.jx3boxIcons.skills.length <= newSeasonSkillIconIds.length + 1 ||
+      store.jx3boxIcons.bosses.isEmpty) {
+    unawaited(store.refreshJx3boxIcons());
+  }
 }
 
 class Skill {
@@ -370,6 +386,10 @@ class Skill {
       name: json['name'] as String,
       tradable: json['tradable'] as bool? ?? false);
 }
+
+const bossAttributeTotal = 80;
+const collectionBonusEstimateMessage = '3/10/20本收集奖励含推算值，待实测校准';
+const _legacyBossAttributeTotal = 800;
 
 class Boss {
   Boss(
@@ -393,17 +413,27 @@ class Boss {
         'stamina': stamina,
         'skills': skills.map((skill) => skill.toJson()).toList()
       };
-  factory Boss.fromJson(Map<String, dynamic> json) => Boss(
-      id: json['id'] as String,
-      name: json['name'] as String,
-      type: bossTypeOptions.contains(json['type'])
-          ? json['type'] as String
-          : '普通',
-      spirit: (json['spirit'] as num).toDouble(),
-      stamina: (json['stamina'] as num).toDouble(),
-      skills: (json['skills'] as List)
-          .map((item) => Skill.fromJson(Map<String, dynamic>.from(item as Map)))
-          .toList());
+  factory Boss.fromJson(Map<String, dynamic> json) {
+    var spirit = (json['spirit'] as num).toDouble();
+    var stamina = (json['stamina'] as num).toDouble();
+    // Old backups and catalogs used a tenfold Boss attribute scale.
+    // Leave new values and the zero-attribute skill group unchanged.
+    if (spirit + stamina == _legacyBossAttributeTotal) {
+      spirit /= 10;
+      stamina /= 10;
+    }
+    return Boss(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        type: bossTypeOptions.contains(json['type'])
+            ? json['type'] as String
+            : '普通',
+        spirit: spirit,
+        stamina: stamina,
+        skills: (json['skills'] as List)
+            .map((item) => Skill.fromJson(Map<String, dynamic>.from(item as Map)))
+            .toList());
+  }
 }
 
 const bossTypeOptions = ['普通', '精英', '异象'];
@@ -447,7 +477,7 @@ BossCollectionProgress bossCollectionProgress(
 
 BossCollectionProgress bossCollectionProgressForLevels(
     Boss boss, String gender, int Function(Skill skill) levelFor,
-    [int maxSkillRank = 10]) {
+    [int maxSkillRank = currentMaxSkillRank]) {
   final skills = boss.skills
       .where((skill) => skillAppliesToGender(skill, gender))
       .toList();
@@ -489,7 +519,7 @@ String managementSkillName(Skill skill) =>
 
 double bossStatForGender(Boss boss, String gender, bool spirit) {
   if (gender == '男性' && (boss.name == '杜姬欣' || boss.name == '杜姬欣/钱宗龙')) {
-    return spirit ? 240 : 560;
+    return spirit ? 24 : 56;
   }
   return spirit ? boss.spirit : boss.stamina;
 }
@@ -581,7 +611,7 @@ class SkillStore extends ChangeNotifier {
   final List<Boss> bosses = [];
   final List<String> importantSkills = [];
   final List<String> purpleSkills = [];
-  int maxSkillRank = 10;
+  int maxSkillRank = currentMaxSkillRank;
   BossStatRules statRules = BossStatRules.defaults();
   String selectedCharacterId = '';
   int page = 0;
@@ -605,11 +635,70 @@ class SkillStore extends ChangeNotifier {
   String characterGenderFilter = '全部';
   String characterSchoolFilter = '全部';
   static const storageKey = 'battle_skill_data_v3';
+  static const jx3boxIconCacheKey = 'jx3box_icon_catalog_v1';
+  Jx3boxIconCatalog jx3boxIcons = Jx3boxIconCatalog();
+  final Jx3boxIconService _jx3boxIconService = Jx3boxIconService();
+  bool jx3boxIconsBusy = false;
+  String? jx3boxIconMessage;
+  bool _disposed = false;
+
+  Future<void> refreshJx3boxIcons() async {
+    if (jx3boxIconsBusy || _disposed) return;
+    jx3boxIconsBusy = true;
+    jx3boxIconMessage = '正在读取魔盒图标…';
+    notifyListeners();
+    var skills = jx3boxIcons.skills;
+    var bossIcons = jx3boxIcons.bosses;
+    final failures = <String>[];
+    try {
+      // The two feeds are independent. A failed feed never erases its cache.
+      await Future.wait<void>([
+        () async {
+          try {
+            skills = await _jx3boxIconService.fetchSkills();
+          } catch (_) {
+            failures.add('技能');
+          }
+        }(),
+        () async {
+          try {
+            // Current-season records override existing entries, but retired
+            // bosses keep any verified portrait already cached.
+            bossIcons = Jx3boxIconCatalog.mergeBosses(
+                bossIcons, await _jx3boxIconService.fetchBosses());
+          } catch (_) {
+            failures.add('首领');
+          }
+        }(),
+      ]);
+      if (_disposed) return;
+      jx3boxIcons = Jx3boxIconCatalog(skills: skills, bosses: bossIcons);
+      final preferences = _prefs ?? await SharedPreferences.getInstance();
+      await preferences.setString(jx3boxIconCacheKey,
+          jsonEncode(jx3boxIcons.toJson()));
+      jx3boxIconMessage = failures.isEmpty
+          ? '已更新图标'
+          : '${failures.join('、')}图标未能更新，已保留可用缓存';
+    } catch (_) {
+      jx3boxIconMessage = '图标缓存保存失败，当前会话仍可使用';
+    } finally {
+      jx3boxIconsBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  int get matchedSkillIconCount => bosses.expand((boss) => boss.skills)
+      .map((skill) => skill.name).toSet()
+      .where((name) => jx3boxIcons.skillUrl(name) != null).length;
+
+  int get matchedBossIconCount => bosses
+      .where((boss) => jx3boxIcons.bossUrl(boss.name) != null).length;
   static const selectedCharacterIdKey = 'selected_character_id';
   static const pageKey = 'selected_page';
   static const localDataPathKey = 'local_data_path';
   static const pendingLocalDataPathKey = 'pending_local_data_path';
   static const bossCatalogVersionKey = 'boss_catalog_version';
+  static const newSeasonBossesMigratedKey = 'new_season_skills_20261228_v2';
   static const bossCatalogSkippedVersionKey = 'boss_catalog_skipped_version';
   SharedPreferences? _prefs;
   final ThemeSettingsStore themeSettingsStore = ThemeSettingsStore();
@@ -659,6 +748,15 @@ class SkillStore extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
+    try {
+      final cachedIcons = _prefs!.getString(jx3boxIconCacheKey);
+      if (cachedIcons != null) {
+        jx3boxIcons = Jx3boxIconCatalog.fromJson(
+            jsonDecode(cachedIcons) as Map<String, dynamic>);
+      }
+    } catch (_) {
+      // Missing or damaged presentation cache must never prevent app startup.
+    }
     themeMode = await themeSettingsStore.load();
     syncConfig = await syncSettingsStore.load();
     lastSyncAt = await syncSettingsStore.loadLastSyncAt();
@@ -673,10 +771,13 @@ class SkillStore extends ChangeNotifier {
     localDataPath = _prefs!.getString(localDataPathKey);
     final raw = await _readLocalData();
     _localStorageReady = true;
-    if (raw == null)
+    if (raw == null) {
       _seed();
-    else
+      await _prefs?.setBool(newSeasonBossesMigratedKey, true);
+    } else {
       _restore(jsonDecode(raw) as Map<String, dynamic>);
+      await _migrateNewSeasonBosses();
+    }
     final savedSelectedCharacterId = _prefs!.getString(selectedCharacterIdKey);
     if (savedSelectedCharacterId != null) {
       selectedCharacterId = savedSelectedCharacterId;
@@ -876,6 +977,35 @@ class SkillStore extends ChangeNotifier {
     final importedBosses = catalog.bosses
         .map((item) => Boss.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
+    for (final entry in newSeasonBosses) {
+      final name = entry['name'] as String;
+      final existing = bosses.where((boss) => boss.name == name).firstOrNull;
+      if (existing == null) continue;
+      final index = importedBosses.indexWhere((boss) => boss.name == name);
+      if (index < 0 && catalog.version < newSeasonBossCatalogVersion) {
+        final noBonusIndex =
+            importedBosses.indexWhere((boss) => boss.name == '无精耐提升技能');
+        importedBosses.insert(
+            noBonusIndex < 0 ? importedBosses.length : noBonusIndex, existing);
+      } else if (index >= 0) {
+        final knownNames = importedBosses[index].skills
+            .map((skill) => skill.name.trim())
+            .toSet();
+        // The source does not enumerate binding status. Preserve previously
+        // confirmed trading flags for matching skill names.
+        final existingTradableNames = existing.skills
+            .where((skill) => skill.tradable)
+            .map((skill) => skill.name.trim())
+            .toSet();
+        for (final skill in importedBosses[index].skills) {
+          if (existingTradableNames.contains(skill.name.trim())) {
+            skill.tradable = true;
+          }
+        }
+        importedBosses[index].skills.addAll(existing.skills
+            .where((skill) => knownNames.add(skill.name.trim())));
+      }
+    }
     final previousSkillsById = <String, Skill>{
       for (final boss in bosses)
         for (final skill in boss.skills) skill.id: skill,
@@ -891,10 +1021,11 @@ class SkillStore extends ChangeNotifier {
         for (final skill in boss.skills) {
           final previous = previousSkillsById[skill.id] ??
               previousSkillsByName[skill.name.trim().toLowerCase()];
+          final initialRank = isNewSeasonBoss(boss.name) ? 0 : 1;
           nextLevels[skill.id] = previous == null
-              ? 1
-              : (character.levels[previous.id] ?? 1)
-                  .clamp(1, catalog.maxSkillRank);
+              ? initialRank
+              : (character.levels[previous.id] ?? initialRank)
+                  .clamp(0, catalog.maxSkillRank);
         }
       }
       character.levels
@@ -933,8 +1064,8 @@ class SkillStore extends ChangeNotifier {
           noSpiritIndex < 0 ? rawBosses.length : noSpiritIndex,
           <String, dynamic>{
             'name': '罗伊客',
-            'sp': 320,
-            'st': 480,
+            'sp': 32,
+            'st': 48,
             'skills': ['狂澜摧城', '横绝八荒', '凝锋斩', '截影推山']
           });
     }
@@ -962,13 +1093,15 @@ class SkillStore extends ChangeNotifier {
                   tradable: purpleNames.contains(entry.value)))
               .toList()));
     }
+    addMissingNewSeasonBosses();
     final rawNine = Map<String, dynamic>.from(data['nine'] as Map);
     final rawCharacters = data['characters'] as List;
     for (var i = 0; i < rawCharacters.length; i++) {
       final raw = Map<String, dynamic>.from(rawCharacters[i] as Map);
       final levels = <String, int>{};
       for (final boss in bosses)
-        for (final skill in boss.skills) levels[skill.id] = 10;
+        for (final skill in boss.skills)
+          levels[skill.id] = isNewSeasonBoss(boss.name) ? 0 : 10;
       final overrides =
           Map<String, dynamic>.from(rawNine[raw['name']] as Map? ?? {});
       overrides.forEach((key, value) {
@@ -996,7 +1129,8 @@ class SkillStore extends ChangeNotifier {
   }
 
   void _restore(Map<String, dynamic> data) {
-    maxSkillRank = ((data['maxSkillRank'] as num?)?.toInt() ?? 10).clamp(1, 99);
+    maxSkillRank = ((data['maxSkillRank'] as num?)?.toInt() ?? currentMaxSkillRank)
+        .clamp(currentMaxSkillRank, 99);
     statRules = BossStatRules.fromJson(data['rules'],
         maxSkillRank: maxSkillRank, defaultEditableFromRank: maxSkillRank + 1);
     characters.addAll((data['characters'] as List).map((item) =>
@@ -1074,6 +1208,89 @@ class SkillStore extends ChangeNotifier {
     }
   }
 
+  /// Add only missing season bosses or skills without overwriting existing
+  /// skill ranks, user edits, trade flags or manually created IDs.
+  bool addMissingNewSeasonBosses() {
+    var added = false;
+    for (final entry in newSeasonBosses) {
+      final bundled = Boss.fromJson(entry);
+      var boss = bosses
+          .where((boss) => boss.name.trim() == bundled.name)
+          .firstOrNull;
+      if (boss == null) {
+        var id = bundled.id;
+        if (bosses.any((boss) => boss.id == id)) {
+          final prefix = '$id-season-20261228';
+          id = prefix;
+          var suffix = 1;
+          while (bosses.any((boss) => boss.id == id)) {
+            id = '$prefix-${suffix++}';
+          }
+        }
+        boss = Boss.fromJson({...entry, 'id': id, 'skills': []});
+        final noBonusIndex =
+            bosses.indexWhere((item) => item.name == '无精耐提升技能');
+        bosses.insert(noBonusIndex < 0 ? bosses.length : noBonusIndex, boss);
+        added = true;
+      }
+      final existingNames = boss.skills.map((skill) => skill.name.trim()).toSet();
+      for (final skill in bundled.skills) {
+        if (!existingNames.add(skill.name)) {
+          if (skill.tradable) {
+            final existing = boss.skills.firstWhere(
+                (item) => item.name.trim() == skill.name);
+            if (!existing.tradable) {
+              existing.tradable = true;
+              added = true;
+            }
+            if (!purpleSkills.contains(skill.name)) {
+              purpleSkills.add(skill.name);
+              added = true;
+            }
+          }
+          continue;
+        }
+        var id = skill.id;
+        if (bosses.any((item) => item.skills.any((s) => s.id == id))) {
+          final prefix = '${boss.id}-${id.split('-skill-').last}';
+          id = prefix;
+          var suffix = 1;
+          while (bosses.any((item) => item.skills.any((s) => s.id == id))) {
+            id = '$prefix-${suffix++}';
+          }
+        }
+        boss.skills.add(
+            Skill(id: id, name: skill.name, tradable: skill.tradable));
+        for (final character in characters) {
+          character.levels.putIfAbsent(id, () => 0);
+        }
+        if (skill.tradable && !purpleSkills.contains(skill.name)) {
+          purpleSkills.add(skill.name);
+        }
+        added = true;
+      }
+    }
+    return added;
+  }
+
+  Future<void> _migrateNewSeasonBosses() async {
+    // Respect intentional removals after the one-time migration and do not
+    // populate an intentionally empty catalog when restoring local data.
+    if (bosses.isEmpty ||
+        bossCatalogVersion >= newSeasonBossCatalogVersion ||
+        (_prefs?.getBool(newSeasonBossesMigratedKey) ?? false)) return;
+    final added = addMissingNewSeasonBosses();
+    try {
+      if (added) {
+        _dataRevision++;
+        await _persistLocalData(jsonEncode(_json()));
+      }
+      await _prefs?.setBool(newSeasonBossesMigratedKey, true);
+    } catch (_) {
+      // Continue using the in-memory additions; retry persistence next launch.
+    }
+  }
+
   void _ensureGenderSpecificSkills() {
     final boss = bosses.where((item) => item.name == '无精耐提升技能').firstOrNull;
     if (boss == null || boss.skills.any((skill) => skill.name == '蛮熊碎颅击')) {
@@ -1129,7 +1346,7 @@ class SkillStore extends ChangeNotifier {
             : const [],
         'purpleSkills':
             data['purpleSkills'] is List ? data['purpleSkills'] : const [],
-        'maxSkillRank': data['maxSkillRank'] ?? 10,
+        'maxSkillRank': data['maxSkillRank'] ?? currentMaxSkillRank,
         'rules': data['rules'] is Map ? data['rules'] : const {}
       });
 
@@ -1544,6 +1761,7 @@ class SkillStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _autoSyncTimer?.cancel();
     _remoteCheckTimer?.cancel();
     _backupCheckRetryTimer?.cancel();
@@ -1637,13 +1855,14 @@ class SkillStore extends ChangeNotifier {
   }
 
   void setMaxSkillRank(int value) {
-    final normalized = value.clamp(1, 99).toInt();
+    final normalized = value.clamp(currentMaxSkillRank, 99).toInt();
     if (normalized == maxSkillRank) return;
     final previous = maxSkillRank;
     maxSkillRank = normalized;
     statRules.ensureThrough(maxSkillRank);
     if (normalized > previous) {
-      statRules.editableFromRank = previous + 1;
+      statRules.editableFromRank = math.max(
+          minimumEditableRankFor(normalized), previous + 1);
     }
     for (final character in characters) {
       character.levels
@@ -1657,16 +1876,21 @@ class SkillStore extends ChangeNotifier {
     required int value,
     required Map<int, double> rankMultipliers,
     required Map<int, double> threeSkillBonuses,
+    Map<int, double> tenSkillBonuses = const {},
+    Map<int, double> twentySkillBonuses = const {},
   }) {
-    final normalized = value.clamp(1, 99).toInt();
+    final normalized = value.clamp(currentMaxSkillRank, 99).toInt();
     final previous = maxSkillRank;
     maxSkillRank = normalized;
     statRules
       ..rankMultipliers.addAll(rankMultipliers)
       ..threeSkillBonuses.addAll(threeSkillBonuses)
+      ..tenSkillBonuses.addAll(tenSkillBonuses)
+      ..twentySkillBonuses.addAll(twentySkillBonuses)
       ..ensureThrough(normalized);
     if (normalized > previous) {
-      statRules.editableFromRank = previous + 1;
+      statRules.editableFromRank = math.max(
+          minimumEditableRankFor(normalized), previous + 1);
     }
     for (final character in characters) {
       character.levels
@@ -1763,7 +1987,7 @@ class SkillStore extends ChangeNotifier {
   double stat(String characterId, bool spirit) {
     final character = _findCharacter(characterId);
     if (character == null) return 0;
-    var result = 10000.0;
+    var result = baseCharacterStat;
     for (final boss in bosses) {
       final current = _rankForCharacter(character, boss);
       final base = bossStatForGender(boss, character.gender, spirit);
@@ -1772,35 +1996,22 @@ class SkillStore extends ChangeNotifier {
     return result + thresholdBonus(characterId);
   }
 
-  double computedBaseStat(String characterId, bool spirit) => 10000;
+  double computedBaseStat(String characterId, bool spirit) => baseCharacterStat;
 
   double thresholdBonus(String characterId) {
     final character = _findCharacter(characterId);
     if (character == null) return 0;
-    // A threshold is reached when the third-highest applicable skill reaches it.
-    var first = 0, second = 0, third = 0;
-    for (final boss in bosses) {
-      for (final skill in boss.skills) {
-        if (!skillAppliesToGender(skill, character.gender)) continue;
-        final rank = character.levels[skill.id] ?? 0;
-        if (rank >= first) {
-          third = second;
-          second = first;
-          first = rank;
-        } else if (rank >= second) {
-          third = second;
-          second = rank;
-        } else if (rank > third) {
-          third = rank;
-        }
-      }
-    }
-    statRules.ensureThrough(maxSkillRank);
-    var bonus = 0.0;
-    for (var rank = 1; rank <= math.min(third, maxSkillRank); rank++) {
-      bonus += statRules.threeSkillBonuses[rank] ?? 0;
-    }
-    return bonus;
+    return thresholdBonusForLevels(
+        character.gender, (skill) => character.levels[skill.id] ?? 0);
+  }
+
+  double thresholdBonusForLevels(
+      String gender, int Function(Skill) levelFor) {
+    final levels = bosses
+        .expand((boss) => boss.skills)
+        .where((skill) => skillAppliesToGender(skill, gender))
+        .map(levelFor);
+    return statRules.collectionBonus(levels, maxSkillRank);
   }
 
   int skillLevelForName(String characterId, String name) {
@@ -1820,25 +2031,13 @@ class SkillStore extends ChangeNotifier {
     return highest;
   }
 
-  Map<String, int> bookNeeds(String characterId) {
+  int bookNeeds(String characterId) {
     final character = _findCharacter(characterId);
-    if (character == null) return {};
-    final values = bosses
+    if (character == null) return 0;
+    return totalTrainingBooks(bosses
         .expand((boss) => boss.skills)
         .where((skill) => skillAppliesToGender(skill, character.gender))
-        .map((skill) => character.levels[skill.id] ?? 0);
-    return {
-      // 与原始表格 I2 的公式一致：0/1/2 重分别需要 8/7/5 本。
-      '通本1': values.fold<int>(
-          0,
-          (sum, value) =>
-              sum +
-              (value < 3 ? const [8, 7, 5][value.clamp(0, 2).toInt()] : 0)),
-      // 与原始表格 I3、I71、J71 的公式一致。
-      '通本2': values.where((value) => value < 4).length,
-      '通本3': values.where((value) => value < 5).length,
-      '通本4': values.where((value) => value < 6).length
-    };
+        .map((skill) => character.levels[skill.id] ?? 0));
   }
 
   void addImportantSkill(String name) {
@@ -2075,7 +2274,7 @@ class SkillStore extends ChangeNotifier {
     final previousMaxRank = maxSkillRank;
     final importedMaxRank = (data['maxSkillRank'] as num?)?.toInt();
     if (importedMaxRank != null) {
-      maxSkillRank = importedMaxRank.clamp(1, 99).toInt();
+      maxSkillRank = importedMaxRank.clamp(currentMaxSkillRank, 99).toInt();
       statRules = BossStatRules.fromJson(data['rules'],
           maxSkillRank: maxSkillRank,
           defaultEditableFromRank: maxSkillRank + 1);
@@ -2357,32 +2556,32 @@ class _BattleSkillsAppState extends State<BattleSkillsApp> {
                 .copyWith(
                     primary: teal,
                     onPrimary: Colors.white,
-                    primaryContainer: const Color(0xffe1f1ea),
+                    primaryContainer: selectedSurface,
                     onPrimaryContainer: const Color(0xff245f4c),
-                    secondary: const Color(0xff69a991),
+                    secondary: staminaAccent,
                     secondaryContainer: const Color(0xffe8f3ee),
                     tertiary: const Color(0xff8bb7a5),
-                    outline: const Color(0xffc5d5ce),
+                    outline: line,
                     outlineVariant: line,
                     surface: Colors.white),
-            fontFamily: 'Arial',
             textTheme: const TextTheme(
                 headlineSmall: TextStyle(
-                    fontSize: 23,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w600,
                     color: ink,
                     height: 1.2),
                 titleLarge: TextStyle(
-                    fontSize: 18, fontWeight: FontWeight.w700, color: ink),
+                    fontSize: 18, fontWeight: FontWeight.w600, color: ink),
                 titleMedium: TextStyle(
                     fontSize: 15, fontWeight: FontWeight.w600, color: ink),
                 bodyLarge: TextStyle(fontSize: 14, color: ink),
-                bodyMedium: TextStyle(fontSize: 13, color: ink),
+                bodyMedium: TextStyle(fontSize: 13, color: ink, height: 1.4),
+                bodySmall: TextStyle(fontSize: 12, color: muted),
                 labelLarge:
                     TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             inputDecorationTheme: InputDecorationTheme(
                 filled: true,
-                fillColor: const Color(0xfff7f9f8),
+                fillColor: Colors.white,
                 isDense: true,
                 labelStyle: const TextStyle(
                     color: muted, fontSize: 12, fontWeight: FontWeight.w400),
@@ -2399,6 +2598,22 @@ class _BattleSkillsAppState extends State<BattleSkillsApp> {
                     borderSide: const BorderSide(color: teal, width: 1.2)),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 11)),
+            filledButtonTheme: FilledButtonThemeData(
+                style: FilledButton.styleFrom(
+                    backgroundColor: teal,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)))),
+            outlinedButtonTheme: OutlinedButtonThemeData(
+                style: OutlinedButton.styleFrom(
+                    foregroundColor: ink,
+                    side: const BorderSide(color: line),
+                    minimumSize: const Size(0, 36),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)))),
+            textButtonTheme: TextButtonThemeData(
+                style: TextButton.styleFrom(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)))),
             visualDensity: VisualDensity.compact,
             dividerTheme:
                 const DividerThemeData(color: line, space: 1, thickness: 1),
@@ -2406,13 +2621,104 @@ class _BattleSkillsAppState extends State<BattleSkillsApp> {
                 CheckboxThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)), side: const BorderSide(color: teal, width: 1.5), fillColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? teal : Colors.transparent), checkColor: const WidgetStatePropertyAll<Color>(Colors.white)),
             appBarTheme: const AppBarTheme(centerTitle: false, titleSpacing: 24, backgroundColor: Colors.white, surfaceTintColor: Colors.transparent),
             navigationBarTheme: const NavigationBarThemeData(height: 62, labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 11, fontWeight: FontWeight.w600)), indicatorColor: Color(0xffe5f3ed)),
-            chipTheme: ChipThemeData(backgroundColor: const Color(0xfff7f9f8), side: const BorderSide(color: line), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: ink)),
-            popupMenuTheme: PopupMenuThemeData(color: const Color(0xf2f7fbf9), elevation: 0, shadowColor: Colors.transparent, surfaceTintColor: Colors.transparent, textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: ink), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: line))),
-            dialogTheme: DialogThemeData(backgroundColor: const Color(0xf2f7fbf9), elevation: 0, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: line)), titleTextStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ink), contentTextStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: ink)),
+            chipTheme: ChipThemeData(backgroundColor: softSurface, side: const BorderSide(color: line), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: ink)),
+            popupMenuTheme: PopupMenuThemeData(color: Colors.white, elevation: 3, shadowColor: const Color(0x1a222831), surfaceTintColor: Colors.transparent, textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: ink), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: line))),
+            dialogTheme: DialogThemeData(backgroundColor: Colors.white, elevation: 4, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: line)), titleTextStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ink), contentTextStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: ink)),
             cardColor: Colors.white),
         darkTheme: ThemeData(useMaterial3: true, brightness: Brightness.dark, scaffoldBackgroundColor: const Color(0xff121816), colorScheme: ColorScheme.fromSeed(seedColor: teal, brightness: Brightness.dark).copyWith(primary: const Color(0xff76c7a7)), fontFamily: 'Arial', visualDensity: VisualDensity.compact, inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: const Color(0xff1c2521), isDense: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11)), popupMenuTheme: const PopupMenuThemeData(elevation: 0, shadowColor: Colors.transparent, surfaceTintColor: Colors.transparent), navigationBarTheme: const NavigationBarThemeData(height: 62)),
+        builder: (context, child) => AnimatedBuilder(
+            animation: store,
+            child: child,
+            builder: (context, child) => _Jx3boxIconScope(
+                catalog: store.jx3boxIcons, child: child ?? const SizedBox.shrink())),
         home: AnimatedBuilder(animation: store, builder: (context, child) => Shell(store: store)));
   }
+}
+
+class _Jx3boxIconScope extends InheritedWidget {
+  const _Jx3boxIconScope({required this.catalog, required super.child});
+
+  final Jx3boxIconCatalog catalog;
+
+  static Jx3boxIconCatalog? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_Jx3boxIconScope>()
+      ?.catalog;
+
+  @override
+  bool updateShouldNotify(_Jx3boxIconScope oldWidget) =>
+      !identical(catalog, oldWidget.catalog);
+}
+
+/// Keeps the name visible and unchanged. Unknown or unavailable icons cannot
+/// block editing, sorting or navigation, and no guessed icons are displayed.
+class _CatalogName extends StatelessWidget {
+  const _CatalogName(this.name, {
+    this.boss = false,
+    this.enabled = true,
+    this.style,
+    this.maxLines,
+    this.overflow,
+    this.textAlign,
+    this.size,
+  });
+
+  final String name;
+  final bool boss, enabled;
+  final TextStyle? style;
+  final int? maxLines;
+  final TextOverflow? overflow;
+  final TextAlign? textAlign;
+  final double? size;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Text(name, style: style, maxLines: maxLines,
+        overflow: overflow, textAlign: textAlign);
+    if (!enabled || name.isEmpty) return label;
+    final thumbnail = _catalogThumbnail(context, name, boss: boss, size: size);
+    if (thumbnail == null) return label;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      thumbnail,
+      const SizedBox(width: 7),
+      Flexible(child: label)
+    ]);
+  }
+}
+
+/// Same verified image source and fallback for display names, search fields,
+/// and selection menus. A missing skill icon never blocks selection.
+Widget? _catalogThumbnail(BuildContext context, String name,
+    {bool boss = false, double? size}) {
+  final catalog = _Jx3boxIconScope.maybeOf(context);
+  if (catalog == null || name.isEmpty) return null;
+  final lookup = name.split('/').first.trim();
+  final url = boss ? catalog.bossDisplayUrl(name) : catalog.skillUrl(lookup);
+  if (url == null) return null;
+  final side = size ?? (boss ? 26.0 : 22.0);
+  Widget placeholder() => Tooltip(
+      message: '首领头像加载失败',
+      child: SizedBox(
+          width: side,
+          height: side,
+          child: Icon(Icons.person_outline, size: side * .78, color: muted)));
+  Widget image(String imageUrl) => Image.network(imageUrl,
+      width: side,
+      height: side,
+      cacheWidth: (side * 2).round(),
+      cacheHeight: (side * 2).round(),
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+      errorBuilder: (_, __, ___) {
+        if (!boss) return SizedBox(width: side, height: side);
+        if (imageUrl != Jx3boxIconCatalog.defaultBossPortrait) {
+          return image(Jx3boxIconCatalog.defaultBossPortrait);
+        }
+        return placeholder();
+      });
+  return ClipRRect(
+      key: ValueKey('catalog-icon-$url'),
+      borderRadius: BorderRadius.circular(4),
+      child: image(url));
 }
 
 class _DesktopScrollBehavior extends MaterialScrollBehavior {
@@ -2440,7 +2746,7 @@ class _AppUpdateBanner extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
         decoration: BoxDecoration(
             color: const Color(0xffe8f3ee),
-            border: Border.all(color: const Color(0xffc5d5ce)),
+            border: Border.all(color: line),
             borderRadius: BorderRadius.circular(12)),
         child: Row(children: [
           const Icon(Icons.system_update_outlined, color: teal, size: 20),
@@ -2642,20 +2948,30 @@ class SideNav extends StatelessWidget {
           id: 'settings', label: '设置', icon: Icons.settings_outlined, page: 4)
     ];
     return Container(
-        width: 190,
+        width: 196,
         decoration: const BoxDecoration(
             color: Colors.white,
             border: Border(right: BorderSide(color: line))),
-        padding: const EdgeInsets.fromLTRB(16, 22, 12, 16),
+        padding: const EdgeInsets.fromLTRB(12, 22, 12, 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Padding(
-              padding: EdgeInsets.only(left: 10, bottom: 26),
+          Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 4, 28),
               child: Row(children: [
-                Icon(Icons.auto_awesome, color: teal),
-                SizedBox(width: 10),
-                Text('百战异闻录',
-                    style: TextStyle(
-                        color: ink, fontSize: 18, fontWeight: FontWeight.w700))
+                Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                        color: selectedSurface,
+                        borderRadius: BorderRadius.circular(8)),
+                    child: const Icon(Icons.auto_awesome_outlined,
+                        color: teal, size: 18)),
+                const SizedBox(width: 9),
+                const Expanded(
+                    child: Text('百战异闻录',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: ink, fontSize: 16, fontWeight: FontWeight.w700)))
               ])),
           ...items.map((item) => NavItem(
               label: store.navigationLabels[item.id] ?? item.label,
@@ -2665,12 +2981,12 @@ class SideNav extends StatelessWidget {
                   (item.page == 4 && (store.page == 4 || store.page == 7)),
               onTap: () => store.setPage(item.page))),
           const Spacer(),
+          const Divider(),
+          const SizedBox(height: 12),
           Text(
               '${store.activeCharacters.length} 个角色 · ${store.bosses.length} 个首领',
               style: const TextStyle(color: muted, fontSize: 12)),
           const SizedBox(height: 6),
-          const Text('数据自动保存在本机', style: TextStyle(color: muted, fontSize: 11)),
-          const SizedBox(height: 4),
           const AppVersionText(fontSize: 11)
         ]));
   }
@@ -2691,7 +3007,7 @@ class AppVersionText extends StatelessWidget {
       });
 }
 
-class NavItem extends StatefulWidget {
+class NavItem extends StatelessWidget {
   const NavItem(
       {required this.label,
       required this.icon,
@@ -2704,53 +3020,42 @@ class NavItem extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<NavItem> createState() => _NavItemState();
-}
-
-class _NavItemState extends State<NavItem> {
-  bool _hovering = false;
-
-  @override
   Widget build(BuildContext context) => Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hovering = true),
-          onExit: (_) => setState(() => _hovering = false),
-          child: InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: widget.onTap,
-              splashColor: Colors.transparent,
-              highlightColor: Colors.transparent,
-              hoverColor: Colors.transparent,
-              focusColor: Colors.transparent,
-              child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 13, vertical: 13),
-                  decoration: BoxDecoration(
-                      color: widget.selected
-                          ? const Color(0xffe1f1ea)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                      boxShadow: _hovering && !widget.selected
-                          ? const [
-                              BoxShadow(
-                                  color: Color(0x1c66736e),
-                                  blurRadius: 9,
-                                  offset: Offset(0, 2))
-                            ]
-                          : const []),
-                  child: Row(children: [
-                    Icon(widget.icon,
-                        size: 19, color: widget.selected ? teal : muted),
-                    const SizedBox(width: 12),
-                    Text(widget.label,
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+          mouseCursor: SystemMouseCursors.click,
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          focusColor: selectedSurface,
+          child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 11),
+              decoration: BoxDecoration(
+                  color: selected ? selectedSurface : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8)),
+              child: Row(children: [
+                Icon(icon, size: 18, color: selected ? teal : muted),
+                const SizedBox(width: 10),
+                Expanded(
+                    child: Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            color: widget.selected ? teal : ink,
-                            fontWeight: widget.selected
-                                ? FontWeight.w600
-                                : FontWeight.w400))
-                  ])))));
+                            color: selected ? teal : ink,
+                            fontSize: 13,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w400))),
+                if (selected)
+                  Container(
+                      width: 3,
+                      height: 16,
+                      decoration: BoxDecoration(
+                          color: teal,
+                          borderRadius: BorderRadius.circular(2)))
+              ]))));
 }
 
 class TopBar extends StatelessWidget {
@@ -2805,7 +3110,7 @@ class CharacterPicker extends StatelessWidget {
       child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
           decoration: BoxDecoration(
-              color: const Color(0xfff7f9f8),
+              color: softSurface,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: line)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -2888,26 +3193,38 @@ class _PageBodyState extends State<PageBody> {
           if (widget.title != null)
             SizedBox(
                 width: width,
-                child: Row(children: [
-                  Text(widget.title!,
+                child: LayoutBuilder(builder: (context, constraints) {
+                  final title = Text(widget.title!,
                       style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: ink)),
-                  const Spacer(),
-                  if (widget.action != null) widget.action!
-                ])),
-          if (widget.title != null) const SizedBox(height: 14),
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: ink));
+                  if (constraints.maxWidth < 440 && widget.action != null) {
+                    return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [title, const SizedBox(height: 8), widget.action!]);
+                  }
+                  return Row(children: [
+                    Expanded(child: title),
+                    if (widget.action != null) widget.action!
+                  ]);
+                })),
+          if (widget.title != null) const SizedBox(height: 18),
           widget.child
         ]);
 
     if (!widget.horizontalScroll) {
-      return SingleChildScrollView(
-          controller: verticalController,
-          clipBehavior: Clip.none,
-          padding: const EdgeInsets.fromLTRB(28, 24, 28, 34),
-          child: _PageVerticalScrollScope(
-              controller: verticalController, child: pageContent()));
+      return LayoutBuilder(builder: (context, constraints) {
+        final compact = constraints.maxWidth < 640;
+        final horizontal = compact ? 16.0 : 26.0;
+        return SingleChildScrollView(
+            controller: verticalController,
+            clipBehavior: Clip.none,
+            padding: EdgeInsets.fromLTRB(horizontal, compact ? 16 : 24,
+                horizontal, 30),
+            child: _PageVerticalScrollScope(
+                controller: verticalController, child: pageContent()));
+      });
     }
 
     return LayoutBuilder(builder: (context, constraints) {
@@ -2961,7 +3278,8 @@ double _filterMenuWidth(BuildContext context,
     {required double triggerWidth,
     required Iterable<String> labels,
     double fontSize = 12,
-    bool searchable = false}) {
+    bool searchable = false,
+    bool hasIcons = false}) {
   const horizontalPadding = 24.0;
   const checkWidth = 18.0;
   const checkGap = 5.0;
@@ -2969,7 +3287,8 @@ double _filterMenuWidth(BuildContext context,
   final widestLabel = labels.fold<double>(0, (widest, label) {
     return math.max(widest, _singleLineTextWidth(context, label, textStyle));
   });
-  final contentWidth = widestLabel + horizontalPadding + checkWidth + checkGap;
+  final contentWidth = widestLabel + horizontalPadding + checkWidth + checkGap +
+      (hasIcons ? 27 : 0);
   final minimumWidth = math.max(triggerWidth, searchable ? 180.0 : 140.0);
   final availableWidth = math.max(1.0, MediaQuery.sizeOf(context).width - 24.0);
   return math.min(
@@ -2979,11 +3298,14 @@ double _filterMenuWidth(BuildContext context,
 InputDecoration _filterSearchDecoration({
   required String hintText,
   Widget? suffixIcon,
+  Widget? prefixIcon,
 }) =>
     InputDecoration(
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-        prefixIcon: const Icon(Icons.search, size: 17),
+        prefixIcon: prefixIcon == null
+            ? const Icon(Icons.search, size: 17)
+            : Center(widthFactor: 1, heightFactor: 1, child: prefixIcon),
         prefixIconConstraints: const BoxConstraints(minWidth: 34),
         suffixIcon: suffixIcon,
         suffixIconConstraints:
@@ -2992,17 +3314,24 @@ InputDecoration _filterSearchDecoration({
         hintStyle: const TextStyle(color: muted, fontSize: 12));
 
 Widget _equalCardRow(List<Widget> cards, double maxWidth) {
+  if (cards.isEmpty) return const SizedBox.shrink();
+  const gap = 12.0;
+  final columns = maxWidth < 300 ? 1 : maxWidth < 560
+      ? math.min(2, cards.length)
+      : cards.length;
+  final cellWidth = (maxWidth - (columns - 1) * gap) / columns;
   return SizedBox(
       width: maxWidth,
-      child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: cards.asMap().entries.map((entry) {
-            final last = entry.key == cards.length - 1;
-            return Expanded(
-                child: Padding(
-                    padding: EdgeInsets.only(right: last ? 0 : 12),
-                    child: entry.value));
-          }).toList()));
+      child: Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (var i = 0; i < cards.length; i++)
+              SizedBox(
+                  width: columns > 1 && i == cards.length - 1 && i % columns == 0
+                      ? maxWidth : cellWidth,
+                  child: cards[i])
+          ]));
 }
 
 class _FilterDropdown<T> extends StatefulWidget {
@@ -3014,6 +3343,7 @@ class _FilterDropdown<T> extends StatefulWidget {
       required this.onChanged,
       this.compactLabel,
       this.searchable = false,
+      this.itemIcon,
       super.key});
   final T value;
   final List<T> values;
@@ -3022,6 +3352,7 @@ class _FilterDropdown<T> extends StatefulWidget {
   final double width;
   final ValueChanged<T?> onChanged;
   final bool searchable;
+  final Widget? Function(T value)? itemIcon;
 
   @override
   State<_FilterDropdown<T>> createState() => _FilterDropdownState<T>();
@@ -3102,7 +3433,8 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
     _menuWidth = _filterMenuWidth(context,
         triggerWidth: widget.width,
         labels: widget.values.map(widget.itemLabel),
-        searchable: widget.searchable);
+        searchable: widget.searchable,
+        hasIcons: widget.itemIcon != null);
     final box = context.findRenderObject() as RenderBox?;
     if (box != null) {
       final left = box.localToGlobal(Offset.zero).dx;
@@ -3138,7 +3470,7 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
               width: _menuWidth,
               height: _menuHeight,
               child: Material(
-                  color: const Color(0xfff9fdfb),
+                  color: Colors.white,
                   elevation: 0,
                   shadowColor: Colors.transparent,
                   surfaceTintColor: Colors.transparent,
@@ -3159,6 +3491,7 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
                                 itemCount: values.length,
                                 itemBuilder: (context, index) {
                                   final item = values[index];
+                                  final itemIcon = widget.itemIcon?.call(item);
                                   return InkWell(
                                       onTap: () {
                                         _closeMenu();
@@ -3186,6 +3519,10 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
                                                             color: teal)
                                                         : null),
                                                 const SizedBox(width: 5),
+                                                if (itemIcon != null) ...[
+                                                  itemIcon,
+                                                  const SizedBox(width: 7),
+                                                ],
                                                 Expanded(
                                                     child: Text(
                                                         widget.itemLabel(item),
@@ -3206,6 +3543,7 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
     final selectedLabel = compact && widget.compactLabel != null
         ? widget.compactLabel!(widget.value)
         : widget.itemLabel(widget.value);
+    final selectedIcon = widget.itemIcon?.call(widget.value);
     return OverlayPortal(
         controller: _menuController,
         overlayChildBuilder: _buildMenu,
@@ -3238,6 +3576,7 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
                         },
                         decoration: _filterSearchDecoration(
                             hintText: selectedLabel,
+                            prefixIcon: _hasActiveQuery ? null : selectedIcon,
                             suffixIcon: _hasActiveQuery
                                 ? IconButton(
                                     tooltip: '清除',
@@ -3256,11 +3595,15 @@ class _FilterDropdownState<T> extends State<_FilterDropdown<T>> {
                         child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 11),
                             decoration: BoxDecoration(
-                                color: const Color(0xfff9fdfb),
+                                color: Colors.white,
                                 borderRadius: BorderRadius.circular(12),
                                 border:
-                                    Border.all(color: const Color(0xffd5e8df))),
+                                    Border.all(color: line)),
                             child: Row(children: [
+                              if (selectedIcon != null) ...[
+                                selectedIcon,
+                                const SizedBox(width: 7),
+                              ],
                               Expanded(
                                   child: Text(selectedLabel,
                                       maxLines: 1,
@@ -3283,7 +3626,8 @@ class _LabeledFilterDropdown<T> extends StatelessWidget {
       required this.values,
       required this.itemLabel,
       required this.width,
-      required this.onChanged});
+      required this.onChanged,
+      this.itemIcon});
 
   final String label;
   final T value;
@@ -3291,6 +3635,7 @@ class _LabeledFilterDropdown<T> extends StatelessWidget {
   final String Function(T value) itemLabel;
   final double width;
   final ValueChanged<T?> onChanged;
+  final Widget? Function(T value)? itemIcon;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -3304,6 +3649,7 @@ class _LabeledFilterDropdown<T> extends StatelessWidget {
                 values: values,
                 itemLabel: itemLabel,
                 width: width,
+                itemIcon: itemIcon,
                 onChanged: onChanged)
           ]);
 }
@@ -3314,12 +3660,14 @@ class _NameAutocomplete extends StatefulWidget {
       required this.names,
       required this.width,
       required this.hint,
-      required this.compactHint});
+      required this.compactHint,
+      this.boss = false});
   final TextEditingController controller;
   final List<String> names;
   final double width;
   final String hint;
   final String compactHint;
+  final bool boss;
 
   @override
   State<_NameAutocomplete> createState() => _NameAutocompleteState();
@@ -3378,13 +3726,14 @@ class _NameAutocompleteState extends State<_NameAutocomplete> {
                   triggerWidth: widget.width,
                   labels: values,
                   fontSize: 13,
-                  searchable: true);
+                  searchable: true,
+                  hasIcons: true);
               return Align(
                   alignment: Alignment.topCenter,
                   child: SizedBox(
                       width: menuWidth,
                       child: Material(
-                          color: const Color(0xfff9fdfb),
+                          color: Colors.white,
                           elevation: 0,
                           shadowColor: Colors.transparent,
                           surfaceTintColor: Colors.transparent,
@@ -3403,9 +3752,11 @@ class _NameAutocompleteState extends State<_NameAutocomplete> {
                                       child: Padding(
                                           padding: const EdgeInsets.symmetric(
                                               horizontal: 13, vertical: 10),
-                                          child: Text(values[index],
+                                          child: _CatalogName(values[index],
+                                              boss: widget.boss,
+                                              size: 22,
                                               maxLines: 1,
-                                              softWrap: false,
+                                              overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
                                                   color: ink,
                                                   fontSize: 13)))))))));
@@ -3420,9 +3771,13 @@ class _NameAutocompleteState extends State<_NameAutocomplete> {
                     onSubmitted: (_) => onFieldSubmitted(),
                     decoration: _filterSearchDecoration(
                         hintText: compact ? widget.compactHint : widget.hint,
+                        prefixIcon: widget.names.contains(textController.text.trim())
+                            ? _catalogThumbnail(context, textController.text.trim(),
+                                boss: widget.boss, size: 20)
+                            : null,
                         suffixIcon: textController.text.isEmpty
                             ? IconButton(
-                                tooltip: '展开技能列表',
+                                tooltip: widget.boss ? '展开首领列表' : '展开技能列表',
                                 padding: EdgeInsets.zero,
                                 icon: const Icon(Icons.keyboard_arrow_down,
                                     size: 17),
@@ -3589,7 +3944,7 @@ class _CharacterResultTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
               color:
-                  selected ? const Color(0xffe1f1ea) : const Color(0xfff7f9f8),
+                  selected ? selectedSurface : softSurface,
               borderRadius: BorderRadius.circular(11),
               border: Border.all(color: selected ? teal : line)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -3669,7 +4024,7 @@ class _HomePageState extends State<HomePage> {
         title: '首页',
         action: Text(
             '${store.activeCharacters.length} 个角色 · ${store.bosses.length} 个首领',
-            style: const TextStyle(color: teal, fontWeight: FontWeight.w600)),
+            style: const TextStyle(color: muted, fontSize: 12)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _syncStatusBar(context),
           const SizedBox(height: 14),
@@ -3712,18 +4067,22 @@ class _HomePageState extends State<HomePage> {
           CharacterSwitcher(store: store, characters: visibleCharacters),
           const SizedBox(height: 14),
           CardShell(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(children: [
-            const Icon(Icons.auto_awesome, color: teal, size: 28),
+            if (character != null)
+              MindAvatar(character: character, radius: 21, showCompletion: false)
+            else
+              const Icon(Icons.person_outline, color: muted, size: 28),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  const Text('百战异闻录助手',
+                  const Text('角色概览',
                       style: TextStyle(
                           color: ink,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700)),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
                   Text(
                       character == null
@@ -3770,7 +4129,7 @@ class _HomePageState extends State<HomePage> {
                     height: 120,
                     label: '耐力值',
                     value: formatNumber(store.stat(character.id, false)),
-                    accent: const Color(0xff69a991),
+                    accent: staminaAccent,
                     icon: Icons.shield_outlined),
                 HomeBookNeeds(store: store, character: character, height: 120)
               ];
@@ -3799,12 +4158,16 @@ class _HomePageState extends State<HomePage> {
                     label: '现有技能收集进度',
                     value:
                         '${allSkills.where((skill) => store.level(character.id, skill.id) >= store.maxSkillRank).length}/${allSkills.length}',
-                    accent: const Color(0xff69a991),
+                    accent: staminaAccent,
                     icon: Icons.menu_book_outlined,
                     onTap: () => store.openSkillPage(3, character.id))
               ];
               return Column(children: [
                 _equalCardRow(firstRow, constraints.maxWidth),
+                const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text(collectionBonusEstimateMessage,
+                        style: TextStyle(color: muted, fontSize: 11))),
                 const SizedBox(height: 12),
                 _equalCardRow(secondRow, constraints.maxWidth)
               ]);
@@ -3950,6 +4313,7 @@ class _ExistingSkillsPanelState extends State<ExistingSkillsPanel> {
             return Wrap(spacing: 10, runSpacing: 10, children: [
               _NameAutocomplete(
                   controller: bossQuery,
+                  boss: true,
                   names: store.bosses.map((boss) => boss.name).toList(),
                   width: width,
                   hint: '全部首领',
@@ -3976,7 +4340,7 @@ class _ExistingSkillsPanelState extends State<ExistingSkillsPanel> {
             onReset: () => setState(() {
               maxRank = 0; bossQuery.clear(); visibleSkillIds = null;
             })),
-          const Text('点击技能可修改重数；名称、可交易状态和删除请前往首领技能管理。',
+          const Text('点击技能可修改当前角色的重数。',
               style: TextStyle(color: muted, fontSize: 11)),
           const SizedBox(height: 4),
           if (bosses.isEmpty)
@@ -3989,7 +4353,7 @@ class _ExistingSkillsPanelState extends State<ExistingSkillsPanel> {
             Container(
                 height: 36,
                 padding: const EdgeInsets.symmetric(horizontal: 10),
-                color: const Color(0xfff7f9f8),
+                color: softSurface,
                 child: const Row(children: [
                   Expanded(
                       flex: 3,
@@ -4031,11 +4395,12 @@ class _ExistingSkillsPanelState extends State<ExistingSkillsPanel> {
                         child: Row(children: [
                           Expanded(
                               flex: 3,
-                              child: Text(
+                              child: _CatalogName(
                                   entry.key == 0
                                       ? bossNameForGender(
                                           boss, character.gender)
                                       : '',
+                                  boss: true,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -4044,7 +4409,7 @@ class _ExistingSkillsPanelState extends State<ExistingSkillsPanel> {
                                       fontWeight: FontWeight.w700))),
                           Expanded(
                               flex: 5,
-                              child: Text(
+                              child: _CatalogName(
                                   skillNameForGender(
                                       entry.value, character.gender),
                                   maxLines: 1,
@@ -4083,47 +4448,94 @@ class HomeBookNeeds extends StatelessWidget {
   Widget build(BuildContext context) {
     final needs = store.bookNeeds(character.id);
     return SizedBox(
+        width: double.infinity,
         height: height,
         child: CardShell(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('通本需求',
-                  style: TextStyle(
-                      color: ink, fontSize: 15, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 4),
-              const Text('按当前技能重数估算',
-                  style: TextStyle(color: muted, fontSize: 11)),
-              const Spacer(),
-              LayoutBuilder(builder: (context, constraints) {
-                final itemWidth = (constraints.maxWidth - 8) / 2;
-                return Wrap(
-                    spacing: 8,
-                    runSpacing: 2,
-                    children: needs.entries
-                        .map((entry) => SizedBox(
-                            width: itemWidth,
-                            child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(entry.key,
-                                      style: const TextStyle(
-                                          color: muted,
-                                          fontSize: 10,
-                                          height: 1.1)),
-                                  Text('${entry.value}',
-                                      style: const TextStyle(
-                                          color: ink,
-                                          fontSize: 14,
-                                          height: 1.15,
-                                          fontWeight: FontWeight.w800))
-                                ])))
-                        .toList());
-              })
-            ])));
+            child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Tooltip(
+                      message: '0–8重直接升9重：1本；9升10重：2本；10升11重：5本。'
+                          '此处显示升至11重的剩余总量。',
+                      child: Text('通本需求 · 至${trainingBookTargetRank}重',
+                          style: TextStyle(
+                              color: muted, fontSize: 12, height: 1.15))),
+                  const SizedBox(height: 4),
+                  const Text(trainingBookName,
+                      style: TextStyle(
+                          color: ink, fontSize: 12, height: 1.15)),
+                  const SizedBox(height: 6),
+                  Flexible(
+                      child: FittedBox(
+                          alignment: Alignment.centerLeft,
+                          fit: BoxFit.scaleDown,
+                          child: Text('${formatNumber(needs)} 本',
+                              style: const TextStyle(
+                                  color: ink,
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w600))))
+                ])));
   }
 }
+
+Widget? _characterFilterAvatar(Iterable<CharacterData> characters, String id) {
+  final character = characters.where((item) => item.id == id).firstOrNull;
+  return character == null
+      ? null
+      : MindAvatar(character: character, radius: 10, showCompletion: false);
+}
+
+/// Use the verified school color for monochrome school SVGs.
+Widget _schoolColoredVector({
+  required String url,
+  required int color,
+  required double size,
+  required Widget fallback,
+  Key? key,
+}) => SizedBox(
+    key: key,
+    width: size,
+    height: size,
+    child: SvgPicture.network(url,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        colorFilter: ColorFilter.mode(Color(color), BlendMode.srcIn),
+        placeholderBuilder: (_) => fallback,
+        errorBuilder: (context, error, stackTrace) => fallback));
+
+Widget? _mindFilterIcon(String mind) {
+  final asset = mindIconAssets[normalizeMind(mind)];
+  if (asset == null) return null;
+  return ClipOval(
+      child: Image.asset(asset,
+          key: ValueKey('mind-filter-icon-$mind'),
+          width: 22,
+          height: 22,
+          fit: BoxFit.cover));
+}
+
+Widget? _schoolIcon(String school, double size, {Key? key}) {
+  final normalized = normalizeSchool(school);
+  final spec = schoolIconSpecs[normalized];
+  if (spec == null) return null;
+  return _schoolColoredVector(
+      key: key,
+      url: spec.url,
+      color: spec.color,
+      size: size,
+      fallback: Center(
+          child: Text(normalized.characters.first,
+              style: TextStyle(
+                  color: Color(spec.color),
+                  fontSize: size * .64,
+                  fontWeight: FontWeight.w700))));
+}
+
+Widget? _schoolFilterIcon(String school) =>
+    _schoolIcon(school, 22, key: ValueKey('school-filter-icon-$school'));
 
 class MindAvatar extends StatelessWidget {
   const MindAvatar(
@@ -4153,7 +4565,7 @@ class MindAvatar extends StatelessWidget {
                           child: Text(
                               character.name.isEmpty
                                   ? '角'
-                                  : character.name.substring(0, 1),
+                                  : character.name.characters.first,
                               style: const TextStyle(
                                   color: teal, fontWeight: FontWeight.w800)))
                       : Image.asset(asset,
@@ -4221,7 +4633,7 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                 _singleLineTextWidth(context, character.name,
                     const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                 _singleLineTextWidth(
-                    context, subtitle, const TextStyle(fontSize: 10))) +
+                    context, subtitle, const TextStyle(fontSize: 11))) +
             70);
   }
 
@@ -4283,8 +4695,8 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                             width: 128,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
-                                color: const Color(0xfff7f9f8),
-                                border: Border.all(color: teal),
+                                color: Colors.white,
+                                border: Border.all(color: line),
                                 borderRadius: BorderRadius.circular(10)),
                             child: const Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
@@ -4324,8 +4736,8 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                               horizontal: 12, vertical: 10),
                           decoration: BoxDecoration(
                               color: active
-                                  ? const Color(0xffedf7f3)
-                                  : const Color(0xfff7f9f8),
+                                  ? selectedSurface
+                                  : Colors.white,
                               border: Border.all(color: active ? teal : line),
                               borderRadius: BorderRadius.circular(10)),
                           child: Row(children: [
@@ -4348,7 +4760,7 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                                   Text(subtitle,
                                       maxLines: 1,
                                       style: const TextStyle(
-                                          color: muted, fontSize: 10))
+                                          color: muted, fontSize: 11))
                                 ]))
                           ])));
                 })));
@@ -4360,285 +4772,237 @@ class CharacterManagementPage extends StatelessWidget {
   final SkillStore store;
 
   @override
-  Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 1180
-        ? 3
-        : width >= 760
-            ? 2
-            : 1;
-    return PageBody(
-        title: '角色列表',
-        action: Row(mainAxisSize: MainAxisSize.min, children: [
-          TextButton.icon(
-              onPressed: () => store.setPage(4),
-              icon: const Icon(Icons.arrow_back, size: 16),
-              label: const Text('设置')),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-              onPressed: () => showCharacterDialog(context, store),
-              icon: const Icon(Icons.add, size: 17),
-              label: const Text('添加角色'))
+  Widget build(BuildContext context) => PageBody(
+      title: '角色列表',
+      action: Row(mainAxisSize: MainAxisSize.min, children: [
+        TextButton.icon(
+            onPressed: () => store.setPage(4),
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('设置')),
+        const SizedBox(width: 8),
+        FilledButton.icon(
+            onPressed: () => showCharacterDialog(context, store),
+            icon: const Icon(Icons.add, size: 17),
+            label: const Text('添加角色'))
+      ]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Expanded(
+              child: Text('拖动左侧把手调整显示顺序',
+                  style: TextStyle(color: muted, fontSize: 12))),
+          Text('${store.characters.length} 个角色',
+              style: const TextStyle(color: teal, fontWeight: FontWeight.w700))
         ]),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text(
-              '按角色管理独立的技能重数记录，按住卡片或左侧拖动把手可调整顺序，点击编辑图标编辑角色；右上角启用/禁用按钮可控制角色是否出现在其他页面。',
-              style: TextStyle(color: muted, fontSize: 12)),
-          const SizedBox(height: 18),
-          if (store.characters.isEmpty)
-            const CardShell(
-                child: Text('暂无角色，请先添加角色。', style: TextStyle(color: muted)))
-          else
-            GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: store.characters.length,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 16,
-                    mainAxisExtent: 216),
-                itemBuilder: (context, index) {
-                  final character = store.characters[index];
-                  final levels = character.levels.values;
-                  final progress = levels.isEmpty
-                      ? 0.0
-                      : levels.fold<int>(0, (sum, value) => sum + value) /
-                          (levels.length * store.maxSkillRank);
-                  final spirit = store.stat(character.id, true);
-                  final stamina = store.stat(character.id, false);
-                  return DragTarget<String>(
-                      onWillAcceptWithDetails: (details) {
-                        final dragged = store.characters
-                            .firstWhere((item) => item.id == details.data);
-                        return details.data != character.id &&
-                            dragged.archived == character.archived;
-                      },
-                      onAcceptWithDetails: (details) =>
-                          store.reorderCharacter(details.data, character.id),
-                      builder: (context, candidates, rejected) =>
-                          LongPressDraggable<String>(
-                              data: character.id,
-                              delay: const Duration(milliseconds: 300),
-                              rootOverlay: true,
-                              feedback: Material(
-                                  color: Colors.transparent,
-                                  child: Container(
-                                      width: 260,
-                                      padding: const EdgeInsets.all(16),
-                                      decoration: BoxDecoration(
-                                          color: Colors.white,
-                                          border: Border.all(color: teal),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          boxShadow: const [
-                                            BoxShadow(
-                                                color: Color(0x22000000),
-                                                blurRadius: 12,
-                                                offset: Offset(0, 5))
-                                          ]),
-                                      child: Row(children: [
-                                        const Icon(Icons.drag_indicator,
-                                            color: teal),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                            child: Text(character.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                    color: ink,
-                                                    fontWeight:
-                                                        FontWeight.w700)))
-                                      ]))),
-                              child: Container(
-                                  padding: const EdgeInsets.all(18),
-                                  decoration: BoxDecoration(
-                                      color: candidates.isNotEmpty
-                                          ? const Color(0xffe8f3ee)
-                                          : character.archived
-                                              ? const Color(0xfff4f7f5)
-                                              : Colors.white,
-                                      border: Border.all(
-                                          color: candidates.isNotEmpty
-                                              ? teal
-                                              : character.archived
-                                                  ? const Color(0xffd5dfda)
-                                                  : line),
-                                      borderRadius: BorderRadius.circular(10)),
-                                  child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(children: [
-                                          Tooltip(
-                                              message: '按住此处拖动调整顺序',
-                                              child: Draggable<String>(
-                                                  data: character.id,
-                                                  rootOverlay: true,
-                                                  feedback: Material(
-                                                      color: Colors.transparent,
-                                                      child: Container(
-                                                          padding: const EdgeInsets.symmetric(
-                                                              horizontal: 10,
-                                                              vertical: 8),
-                                                          decoration: BoxDecoration(
-                                                              color: Colors.white,
-                                                              border: Border.all(color: teal),
-                                                              borderRadius: BorderRadius.circular(8),
-                                                              boxShadow: const [
-                                                                BoxShadow(
-                                                                    color: Color(
-                                                                        0x22000000),
-                                                                    blurRadius:
-                                                                        10,
-                                                                    offset:
-                                                                        Offset(
-                                                                            0,
-                                                                            4))
-                                                              ]),
-                                                          child: Row(
-                                                              mainAxisSize:
-                                                                  MainAxisSize
-                                                                      .min,
-                                                              children: [
-                                                                const Icon(
-                                                                    Icons
-                                                                        .drag_indicator,
-                                                                    color:
-                                                                        teal),
-                                                                const SizedBox(
-                                                                    width: 6),
-                                                                Text(
-                                                                    character
-                                                                        .name,
-                                                                    style: const TextStyle(
-                                                                        color:
-                                                                            ink,
-                                                                        fontWeight:
-                                                                            FontWeight.w700))
-                                                              ]))),
-                                                  childWhenDragging: const Padding(
-                                                      padding: EdgeInsets.only(
-                                                          right: 8),
-                                                      child: Icon(Icons.drag_indicator,
-                                                          color: teal)),
-                                                  child: const Padding(
-                                                      padding: EdgeInsets.only(right: 8),
-                                                      child: Icon(Icons.drag_indicator, color: muted)))),
-                                          MindAvatar(
-                                              character: character, radius: 23),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                              child: Text(character.name,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                      color: ink,
-                                                      fontSize: 18,
-                                                      fontWeight:
-                                                          FontWeight.w700))),
-                                          Tooltip(
-                                              message: character.archived
-                                                  ? '已禁用，点击启用'
-                                                  : '已启用，点击禁用',
-                                              child: Listener(
-                                                  behavior:
-                                                      HitTestBehavior.opaque,
-                                                  onPointerUp: (_) => store
-                                                      .setCharacterArchived(
-                                                          character,
-                                                          !character.archived),
-                                                  child: Container(
-                                                      width: 28,
-                                                      height: 28,
-                                                      margin:
-                                                          const EdgeInsets.only(
-                                                              right: 2),
-                                                      decoration: BoxDecoration(
-                                                          color: character.archived
-                                                              ? const Color(
-                                                                  0xfff3e9e7)
-                                                              : const Color(
-                                                                  0xffe2f3eb),
-                                                          borderRadius:
-                                                              BorderRadius.circular(8),
-                                                          border: Border.all(color: character.archived ? const Color(0xffd5aaa2) : const Color(0xffacd7c4))),
-                                                      child: Icon(character.archived ? Icons.toggle_off_rounded : Icons.toggle_on_rounded, size: 19, color: character.archived ? const Color(0xffa96d65) : teal)))),
-                                          Tooltip(
-                                              message: '编辑角色',
-                                              child: Listener(
-                                                  behavior:
-                                                      HitTestBehavior.opaque,
-                                                  onPointerUp: (_) =>
-                                                      showCharacterDialog(
-                                                          context, store,
-                                                          character: character),
-                                                  child: const Padding(
-                                                      padding:
-                                                          EdgeInsets.all(6),
-                                                      child: Icon(
-                                                          Icons.edit_outlined,
-                                                          color: muted,
-                                                          size: 20))))
-                                        ]),
-                                        const SizedBox(height: 14),
-                                        Text(
-                                            '${character.school} · ${character.mind} · ${character.position} · 换将点 ${character.swapPoints}',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                                color: muted, fontSize: 13)),
-                                        const SizedBox(height: 8),
-                                        ClipRRect(
-                                            borderRadius:
-                                                BorderRadius.circular(5),
-                                            child: LinearProgressIndicator(
-                                                value: progress.clamp(0, 1),
-                                                minHeight: 7,
-                                                backgroundColor:
-                                                    const Color(0xffe2e9e5),
-                                                color: character.archived
-                                                    ? muted
-                                                    : teal)),
-                                        const SizedBox(height: 8),
-                                        Row(children: [
-                                          Text('精神 ${formatNumber(spirit)}',
-                                              style: const TextStyle(
-                                                  color: ink,
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w600)),
-                                          const Spacer(),
-                                          Text('耐力 ${formatNumber(stamina)}',
-                                              style: const TextStyle(
-                                                  color: ink,
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w600))
-                                        ]),
-                                        const Spacer(),
-                                        Row(children: [
-                                          Expanded(child: Text(
-                                            '${(progress * 100).round()}% 技能重数进度',
-                                            style: const TextStyle(
-                                                color: muted, fontSize: 12))),
-                                          TextButton.icon(
-                                              onPressed: character.archived
-                                                  ? null
-                                                  : () => store.openSkillPage(
-                                                      3, character.id, maxRank: 0),
-                                              icon: const Icon(
-                                                  Icons.account_tree_outlined,
-                                                  size: 15),
-                                              label: const Text('首领技能'),
-                                              style: TextButton.styleFrom(
-                                                  padding: const EdgeInsets.symmetric(
-                                                      horizontal: 8),
-                                                  visualDensity: VisualDensity.compact))
-                                        ])
-                                      ]))));
-                })
-        ]));
+        const SizedBox(height: 4),
+        const Text(collectionBonusEstimateMessage,
+            style: TextStyle(color: muted, fontSize: 11)),
+        const SizedBox(height: 12),
+        if (store.characters.isEmpty)
+          const CardShell(
+              child: Text('暂无角色，请先添加角色。',
+                  style: TextStyle(color: muted)))
+        else
+          for (final character in store.characters)
+            Padding(
+                key: ValueKey('character-row-${character.id}'),
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _CharacterManagementRow(
+                    store: store, character: character))
+      ]));
+}
+
+class _CharacterManagementRow extends StatelessWidget {
+  const _CharacterManagementRow({required this.store, required this.character});
+  final SkillStore store;
+  final CharacterData character;
+
+  Widget _dragFeedback() => Material(
+      color: Colors.transparent,
+      child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          constraints: const BoxConstraints(maxWidth: 260),
+          decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: teal),
+              borderRadius: BorderRadius.circular(8)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.drag_indicator, color: teal, size: 18),
+            const SizedBox(width: 6),
+            Flexible(
+                child: Text(character.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: ink, fontWeight: FontWeight.w700)))
+          ])));
+
+  Widget _handle() => Tooltip(
+      message: '按住此处拖动调整顺序',
+      child: Draggable<String>(
+          data: character.id,
+          rootOverlay: true,
+          feedback: _dragFeedback(),
+          childWhenDragging: const Icon(Icons.drag_indicator, color: teal),
+          child: const Icon(Icons.drag_indicator, color: muted)));
+
+  Widget _identity({required bool compact}) {
+    final details =
+        '${character.school} · ${character.mind} · ${character.position} · 换将点 ${character.swapPoints}';
+    final compactDetails =
+        '${character.mind} · ${character.position} · 换将点 ${character.swapPoints}';
+    return Row(children: [
+      SizedBox(width: 24, height: 36, child: Center(child: _handle())),
+      const SizedBox(width: 7),
+      MindAvatar(character: character, radius: compact ? 15 : 18),
+      const SizedBox(width: 9),
+      Expanded(
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+            Text(character.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: character.archived ? muted : ink)),
+            const SizedBox(height: 3),
+            Tooltip(
+                message: details,
+                child: Text(compact ? compactDetails : details,
+                    maxLines: compact ? 2 : 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: muted, fontSize: 11)))
+          ]))
+    ]);
   }
+
+  Widget _metrics({required bool compact}) {
+    final levels = character.levels.values;
+    final progress = levels.isEmpty
+        ? 0.0
+        : (levels.fold<int>(0, (sum, value) => sum + value) /
+                (levels.length * store.maxSkillRank))
+            .clamp(0.0, 1.0)
+            .toDouble();
+    return Wrap(
+        spacing: 7,
+        runSpacing: 5,
+        alignment: compact ? WrapAlignment.start : WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          StatPill(label: '精神 ${formatNumber(store.stat(character.id, true))}'),
+          StatPill(label: '耐力 ${formatNumber(store.stat(character.id, false))}'),
+          SizedBox(
+              width: 116,
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${(progress * 100).round()}% 技能重数进度',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: muted, fontSize: 11)),
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 4,
+                            backgroundColor: line,
+                            color: character.archived ? muted : teal))
+                  ]))
+        ]);
+  }
+
+  Widget _actions(BuildContext context) {
+    final style = IconButton.styleFrom(
+        minimumSize: const Size.square(36),
+        maximumSize: const Size.square(36),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap);
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(
+          tooltip: '首领技能',
+          style: style,
+          onPressed: character.archived
+              ? null
+              : () => store.openSkillPage(3, character.id, maxRank: 0),
+          icon: const Icon(Icons.account_tree_outlined, size: 19),
+          color: teal),
+      IconButton(
+          tooltip: '编辑角色',
+          style: style,
+          onPressed: () =>
+              showCharacterDialog(context, store, character: character),
+          icon: const Icon(Icons.edit_outlined, size: 19),
+          color: teal),
+      IconButton(
+          tooltip: character.archived ? '已禁用，点击启用' : '已启用，点击禁用',
+          style: style,
+          onPressed: () =>
+              store.setCharacterArchived(character, !character.archived),
+          icon: Icon(character.archived
+              ? Icons.toggle_off_rounded
+              : Icons.toggle_on_rounded),
+          color: character.archived ? muted : teal)
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) => DragTarget<String>(
+      onWillAcceptWithDetails: (details) {
+        final dragged = store.characters
+            .where((item) => item.id == details.data)
+            .firstOrNull;
+        return dragged != null &&
+            dragged.id != character.id &&
+            dragged.archived == character.archived;
+      },
+      onAcceptWithDetails: (details) =>
+          store.reorderCharacter(details.data, character.id),
+      builder: (context, candidates, rejected) => LongPressDraggable<String>(
+          data: character.id,
+          delay: const Duration(milliseconds: 300),
+          rootOverlay: true,
+          feedback: _dragFeedback(),
+          child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                  color: candidates.isNotEmpty
+                      ? selectedSurface
+                      : character.archived
+                          ? softSurface
+                          : Colors.white,
+                  border: Border.all(
+                      color: candidates.isNotEmpty ? teal : line),
+                  borderRadius: BorderRadius.circular(10)),
+              child: LayoutBuilder(builder: (context, constraints) {
+                final compact = constraints.maxWidth < 680;
+                final actions = _actions(context);
+                if (compact) {
+                  return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(children: [
+                          Expanded(child: _identity(compact: true)),
+                          const SizedBox(width: 4),
+                          actions
+                        ]),
+                        const SizedBox(height: 6),
+                        _metrics(compact: true)
+                      ]);
+                }
+                return Row(children: [
+                  Expanded(flex: 5, child: _identity(compact: false)),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 6, child: _metrics(compact: false)),
+                  const SizedBox(width: 10),
+                  actions
+                ]);
+              }))));
 }
 
 class CharacterPage extends StatelessWidget {
@@ -4698,8 +5062,8 @@ class CharacterPage extends StatelessWidget {
                             horizontal: 12, vertical: 10),
                         decoration: BoxDecoration(
                             color: active
-                                ? const Color(0xffe1f1ea)
-                                : const Color(0xfff7f9f8),
+                                ? selectedSurface
+                                : Colors.white,
                             border: Border.all(color: active ? teal : line),
                             borderRadius: BorderRadius.circular(10)),
                         child: Row(children: [
@@ -4747,9 +5111,9 @@ class OverviewPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = character ?? store.selectedCharacter;
     if (current == null) return const SizedBox.shrink();
-    final needs = store.bookNeeds(current.id);
     final skillCount = current.levels.values.where((value) => value > 0).length;
-    final maxed = current.levels.values.where((value) => value >= 10).length;
+    final maxed = current.levels.values
+        .where((value) => value >= store.maxSkillRank).length;
     final compact = MediaQuery.sizeOf(context).width < 760;
     if (onlyBossSkills) {
       return PageBody(
@@ -4794,7 +5158,7 @@ class OverviewPage extends StatelessWidget {
               width: double.infinity,
               label: '耐力值',
               value: formatNumber(store.stat(current.id, false)),
-              accent: const Color(0xff69a991),
+              accent: staminaAccent,
               icon: Icons.shield_outlined),
           MetricCard(
               width: double.infinity,
@@ -4804,24 +5168,28 @@ class OverviewPage extends StatelessWidget {
               icon: Icons.menu_book_outlined),
           MetricCard(
               width: double.infinity,
-              label: '十重技能',
+              label: '满重技能',
               value: '$maxed',
               accent: purple,
               icon: Icons.workspace_premium_outlined)
         ];
         return _equalCardRow(cards, constraints.maxWidth);
       }),
+      const Text(collectionBonusEstimateMessage,
+          style: TextStyle(color: muted, fontSize: 11)),
       const SizedBox(height: 22),
       compact
           ? Column(children: [
               _characterCard(context, current),
               const SizedBox(height: 18),
-              _bookCard(needs)
+              HomeBookNeeds(store: store, character: current)
             ])
           : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Expanded(flex: 5, child: _characterCard(context, current)),
               const SizedBox(width: 18),
-              Expanded(flex: 4, child: _bookCard(needs))
+              Expanded(
+                  flex: 4,
+                  child: HomeBookNeeds(store: store, character: current))
             ]),
       const SizedBox(height: 22),
       PageBody(title: '首领完成度', child: _bossTable(current))
@@ -4860,46 +5228,12 @@ class OverviewPage extends StatelessWidget {
               value: '${character.levels.values.where((v) => v == 0).length}')
         ])
       ]));
-  Widget _bookCard(Map<String, int> needs) => CardShell(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('通本需求',
-            style: TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w800, color: ink)),
-        const SizedBox(height: 5),
-        const Text('按当前技能重数估算', style: TextStyle(color: muted, fontSize: 12)),
-        const SizedBox(height: 16),
-        ...needs.entries.map((entry) => Padding(
-            padding: const EdgeInsets.only(bottom: 11),
-            child: Row(children: [
-              Container(
-                  width: 36,
-                  height: 26,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                      color: entry.key == '通本4'
-                          ? const Color(0xfffff3dd)
-                          : const Color(0xffe8f3ee),
-                      borderRadius: BorderRadius.circular(7)),
-                  child: Text(entry.key.substring(2),
-                      style: TextStyle(
-                          color: entry.key == '通本4' ? gold : teal,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800))),
-              const SizedBox(width: 10),
-              const Text('需要数量', style: TextStyle(color: muted, fontSize: 12)),
-              const Spacer(),
-              Text('${entry.value}',
-                  style: const TextStyle(
-                      color: ink, fontSize: 18, fontWeight: FontWeight.w800))
-            ])))
-      ]));
   Widget _bossTable(CharacterData character) => CardShell(
       padding: EdgeInsets.zero,
       child: Column(children: [
         Container(
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-            color: const Color(0xfff7f9f8),
+            color: softSurface,
             child: const Row(children: [
               Expanded(
                   flex: 3,
@@ -4929,8 +5263,7 @@ class OverviewPage extends StatelessWidget {
             ])),
         ...store.bosses.map((boss) {
           final rank = store.rankFor(character.id, boss);
-          final multiplier =
-              const [0, 1, 2, 3, 4, 5, 7, 10, 15, 22.5, 33.75][rank];
+          final multiplier = store._multiplier(rank);
           return Container(
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
               decoration: const BoxDecoration(
@@ -4938,7 +5271,10 @@ class OverviewPage extends StatelessWidget {
               child: Row(children: [
                 Expanded(
                     flex: 3,
-                    child: Text(bossNameForGender(boss, character.gender),
+                    child: _CatalogName(bossNameForGender(boss, character.gender),
+                        boss: true,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                             fontWeight: FontWeight.w700, color: ink))),
                 Expanded(child: RankBadge(rank: rank)),
@@ -5036,7 +5372,8 @@ class _SkillMatrixState extends State<SkillMatrix> {
               alignment: Alignment.centerLeft,
               child: Row(children: [
                 Expanded(
-                    child: Text(label,
+                    child: _CatalogName(label,
+                        enabled: !header,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -5231,9 +5568,9 @@ class _SkillMatrixCell extends StatelessWidget {
       alignment: alignment,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-          color: header ? const Color(0xfff7f9f8) : Colors.white,
+          color: header ? softSurface : Colors.white,
           border: const Border(
-              right: BorderSide(color: line), bottom: BorderSide(color: line))),
+              right: BorderSide(color: gridLine), bottom: BorderSide(color: line))),
       child: child);
 }
 
@@ -5478,6 +5815,8 @@ class _SkillSummaryFiltersState extends State<SkillSummaryFilters> {
                       .name,
               width: width,
               searchable: true,
+              itemIcon: (value) => _characterFilterAvatar(
+                  widget.store.activeCharacters, value),
               onChanged: (value) => setState(() {
                     characterId = value ?? 'all';
                     widget.store.skillPageResults.remove(widget.pageId);
@@ -5525,7 +5864,7 @@ class _SkillSummaryFiltersState extends State<SkillSummaryFilters> {
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
-              selectedColor: const Color(0xffe1f1ea),
+              selectedColor: selectedSurface,
               side: const BorderSide(color: line),
               avatar: const Icon(Icons.pending_actions_outlined, size: 16),
               label: const Text('只看未完成'),
@@ -5601,6 +5940,8 @@ class _SkillSummaryFiltersState extends State<SkillSummaryFilters> {
                           .name,
                   width: width,
                   searchable: true,
+                  itemIcon: (value) => _characterFilterAvatar(
+                      widget.store.activeCharacters, value),
                   onChanged: (value) => setState(() {
                         characterId = value ?? 'all';
                         widget.store.skillPageResults.remove(widget.pageId);
@@ -5762,7 +6103,9 @@ class _FeaturedSkillProgressCardState
                         child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                          Text(widget.skillName,
+                          _CatalogName(widget.skillName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                   color: widget.accent,
                                   fontSize: 15,
@@ -6189,6 +6532,7 @@ class _AllSkillsPageState extends State<AllSkillsPage> {
                           .name,
                   width: width,
                   searchable: true,
+                  itemIcon: (value) => _characterFilterAvatar(characters, value),
                   onChanged: (value) => setState(() {
                         if (showBossProgress) {
                           progressCharacterId = value ?? 'all';
@@ -6201,6 +6545,7 @@ class _AllSkillsPageState extends State<AllSkillsPage> {
                       })),
               _NameAutocomplete(
                   controller: bossQuery,
+                  boss: true,
                   names: widget.store.bosses.map((boss) => boss.name).toList(),
                   width: width,
                   hint: '全部首领',
@@ -6246,7 +6591,7 @@ class _AllSkillsPageState extends State<AllSkillsPage> {
                     visualDensity: VisualDensity.compact,
                     padding:
                         const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
-                    selectedColor: const Color(0xffe1f1ea),
+                    selectedColor: selectedSurface,
                     side: const BorderSide(color: line),
                     avatar:
                         const Icon(Icons.pending_actions_outlined, size: 16),
@@ -6379,7 +6724,10 @@ class _BossProgressCardState extends State<_BossProgressCard> {
                         child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                          Text(widget.boss.name,
+                          _CatalogName(widget.boss.name,
+                              boss: true,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   color: ink,
                                   fontSize: 15,
@@ -6460,7 +6808,7 @@ class _BossProgressMatrixState extends State<_BossProgressMatrix> {
                 alignment: alignment,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
-                    color: header ? const Color(0xfff7f9f8) : Colors.white,
+                    color: header ? softSurface : Colors.white,
                     border: const Border(
                         right: BorderSide(color: line),
                         bottom: BorderSide(color: line))),
@@ -6472,10 +6820,11 @@ class _BossProgressMatrixState extends State<_BossProgressMatrix> {
                     width: skillWidth,
                     height: headerHeight,
                     header: true,
-                    child: Text(managementSkillName(skill),
+                    child: _CatalogName(managementSkillName(skill),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
+                        size: 18,
                         style: TextStyle(
                             color: skill.tradable ? purple : muted,
                             fontSize: 11,
@@ -6644,7 +6993,7 @@ class _AllSkillsTableState extends State<_AllSkillsTable> {
                 Container(
                     height: 40,
                     padding: const EdgeInsets.symmetric(horizontal: 14),
-                    color: const Color(0xfff7f9f8),
+                    color: softSurface,
                     child: Row(children: [
                       const Expanded(
                           flex: 4,
@@ -6834,7 +7183,7 @@ class _AllSkillsTableRow extends StatelessWidget {
       constraints: BoxConstraints(minHeight: bossRow ? 44 : 40),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-          color: bossRow ? const Color(0xfffbfcfb) : Colors.white,
+          color: bossRow ? softSurface : Colors.white,
           border: const Border(top: BorderSide(color: line))),
       child: Row(children: [
         Expanded(
@@ -6852,7 +7201,8 @@ class _AllSkillsTableRow extends StatelessWidget {
                     const SizedBox(width: 4)
                   ],
                   Expanded(
-                      child: Text(name,
+                      child: _CatalogName(name,
+                          boss: bossRow,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -6923,47 +7273,14 @@ class BossPage extends StatelessWidget {
           icon: const Icon(Icons.arrow_back, size: 16),
           label: const Text('设置')),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        CardShell(
-            child: Row(children: [
-          const Icon(Icons.info_outline, color: teal),
-          const SizedBox(width: 10),
+        Row(children: [
           const Expanded(
-              child: Text('拖动首领左侧把手可调整显示顺序；技能修改会同步到所有已有角色，增量导入只补充未添加内容。',
+              child: Text('拖动左侧把手调整显示顺序',
                   style: TextStyle(color: muted, fontSize: 12))),
           Text('${store.bosses.length} 个首领',
-              style: const TextStyle(color: teal, fontWeight: FontWeight.w800))
-        ])),
-        const SizedBox(height: 12),
-        Wrap(spacing: 9, runSpacing: 9, children: [
-          FilledButton.icon(
-              onPressed: () => showBossDialog(context, store),
-              icon: const Icon(Icons.add, size: 17),
-              label: const Text('录入新首领')),
-          OutlinedButton.icon(
-              onPressed: () => _exportBosses(context),
-              icon: const Icon(Icons.file_upload_outlined, size: 17),
-              label: const Text('导出全部')),
-          OutlinedButton.icon(
-              onPressed: () => _importBosses(context),
-              icon: const Icon(Icons.file_download_outlined, size: 17),
-              label: const Text('增量导入')),
-          OutlinedButton.icon(
-              onPressed: () => _setMaxRank(context),
-              icon: const Icon(Icons.vertical_align_top, size: 17),
-              label: Text('最高重 ${store.maxSkillRank} 重')),
-          OutlinedButton.icon(
-              onPressed: store.bossCatalogCheckBusy
-                  ? null
-                  : () => _checkCatalog(context),
-              icon: store.bossCatalogCheckBusy
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.refresh, size: 17),
-              label: const Text('检查数据更新'))
+              style: const TextStyle(color: teal, fontWeight: FontWeight.w700))
         ]),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         ReorderableListView.builder(
             shrinkWrap: true,
             primary: false,
@@ -6990,10 +7307,13 @@ class BossPage extends StatelessWidget {
                                       child: Icon(Icons.drag_indicator,
                                           color: muted)))),
                           Expanded(
-                              child: Text(
+                              child: _CatalogName(
                                   boss.name == '杜姬欣' || boss.name == '杜姬欣/钱宗龙'
                                       ? '杜姬欣/钱宗龙'
                                       : boss.name,
+                                  boss: true,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.w800,
@@ -7003,308 +7323,36 @@ class BossPage extends StatelessWidget {
                           StatPill(label: '精 +${formatNumber(boss.spirit)}'),
                           const SizedBox(width: 7),
                           StatPill(label: '耐 +${formatNumber(boss.stamina)}'),
-                          const SizedBox(width: 8),
-                          IconButton(
-                              tooltip: '编辑首领',
-                              onPressed: () =>
-                                  showBossDialog(context, store, boss: boss),
-                              icon:
-                                  const Icon(Icons.edit_outlined, color: teal)),
-                          IconButton(
-                              tooltip: '删除首领',
-                              onPressed: () =>
-                                  showDeleteBossDialog(context, store, boss),
-                              icon: const Icon(Icons.delete_outline,
-                                  color: Colors.redAccent)),
-                          IconButton(
-                              tooltip: '新增技能',
-                              onPressed: () =>
-                                  showAddSkillDialog(context, store, boss),
-                              icon: const Icon(Icons.add_circle_outline,
-                                  color: teal))
                         ]),
                         const SizedBox(height: 12),
                         Wrap(
                             spacing: 8,
                             runSpacing: 8,
                             children: boss.skills
-                                .map((skill) => BossSkillTile(
-                                    skill: skill,
-                                    onTap: () => showSkillDialog(
-                                        context, store, skill,
-                                        allowNameEdit: true)))
+                                .map((skill) => BossSkillTile(skill: skill))
                                 .toList())
                       ])));
             })
       ]));
-
-  Future<void> _setMaxRank(BuildContext context) async {
-    final value = await showDialog<MaxSkillRankSettings>(
-        context: context,
-        builder: (_) => _MaxSkillRankDialog(
-            initialValue: store.maxSkillRank,
-            initialRules: store.statRules,
-            initialEditableFrom: store.statRules.editableFromRank));
-    if (value == null) return;
-    store.applyMaxSkillRankSettings(
-        value: value.maxSkillRank,
-        rankMultipliers: value.rankMultipliers,
-        threeSkillBonuses: value.threeSkillBonuses);
-  }
-
-  Future<void> _exportBosses(BuildContext context) async {
-    final exported = await store.exportBosses();
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(exported ? '已导出全部首领和技能' : '已取消导出')));
-  }
-
-  Future<void> _importBosses(BuildContext context) async {
-    try {
-      final result = await store.importBosses();
-      if (!context.mounted || result == null) return;
-      final message = result.bossesAdded == 0 && result.skillsAdded == 0
-          ? '没有需要新增的首领或技能'
-          : '已新增 ${result.bossesAdded} 个首领、${result.skillsAdded} 个技能';
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
-    } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('导入失败：$error')));
-    }
-  }
-
-  Future<void> _checkCatalog(BuildContext context) async {
-    final found = await store.checkForBossCatalogUpdate(manual: true);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(store.bossCatalogCheckError ??
-            (found
-                ? '发现新的首领技能数据'
-                : '当前已是最新首领技能数据（版本 ${store.bossCatalogVersion}）'))));
-  }
-}
-
-class MaxSkillRankSettings {
-  const MaxSkillRankSettings({
-    required this.maxSkillRank,
-    required this.rankMultipliers,
-    required this.threeSkillBonuses,
-  });
-
-  final int maxSkillRank;
-  final Map<int, double> rankMultipliers;
-  final Map<int, double> threeSkillBonuses;
-}
-
-class _MaxSkillRankDialog extends StatefulWidget {
-  const _MaxSkillRankDialog({
-    required this.initialValue,
-    required this.initialRules,
-    required this.initialEditableFrom,
-  });
-  final int initialValue;
-  final BossStatRules initialRules;
-  final int initialEditableFrom;
-
-  @override
-  State<_MaxSkillRankDialog> createState() => _MaxSkillRankDialogState();
-}
-
-class _MaxSkillRankDialogState extends State<_MaxSkillRankDialog> {
-  late final TextEditingController controller;
-  late int previewMaxRank;
-  late final Map<int, double> rankMultipliers;
-  late final Map<int, double> threeSkillBonuses;
-
-  @override
-  void initState() {
-    super.initState();
-    controller = TextEditingController(text: '${widget.initialValue}');
-    previewMaxRank = widget.initialValue;
-    rankMultipliers = {...widget.initialRules.rankMultipliers};
-    threeSkillBonuses = {...widget.initialRules.threeSkillBonuses};
-    _ensureDraftThrough(previewMaxRank);
-  }
-
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
-
-  void _ensureDraftThrough(int maxRank) {
-    for (var rank = 1; rank <= maxRank; rank++) {
-      rankMultipliers.putIfAbsent(
-          rank, () => (rankMultipliers[rank - 1] ?? 1) * 1.5);
-      threeSkillBonuses.putIfAbsent(rank, () => 0);
-    }
-  }
-
-  int get editableFrom {
-    final nextRangeStart = previewMaxRank > widget.initialValue
-        ? widget.initialValue + 1
-        : widget.initialEditableFrom;
-    return math.max(minimumEditableRankFor(previewMaxRank), nextRangeStart);
-  }
-
-  String _formatNumber(double value) =>
-      value == value.roundToDouble() ? '${value.toInt()}' : '$value';
-
-  Widget _ruleValue({
-    required int rank,
-    required double value,
-    required bool enabled,
-    required String label,
-    required ValueChanged<String> onChanged,
-  }) {
-    if (!enabled) {
-      return Expanded(
-          child: InputDecorator(
-              decoration: InputDecoration(labelText: label),
-              child: Text(_formatNumber(value),
-                  style: const TextStyle(color: muted))));
-    }
-    return Expanded(
-        child: TextFormField(
-            initialValue: _formatNumber(value),
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
-            ],
-            decoration: InputDecoration(labelText: label),
-            onChanged: onChanged));
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-          title: const Text('设置技能最高重'),
-          content: SizedBox(
-              width: 620,
-              child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 620),
-                  child: SingleChildScrollView(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                        TextField(
-                            controller: controller,
-                            autofocus: true,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [
-                              FilteringTextInputFormatter.digitsOnly
-                            ],
-                            decoration: const InputDecoration(
-                                labelText: '最高重',
-                                helperText: '将影响全部重数筛选、统计和显示'),
-                            onChanged: (text) {
-                              final value = int.tryParse(text);
-                              if (value == null || value < 1 || value > 99) {
-                                return;
-                              }
-                              setState(() {
-                                previewMaxRank = value;
-                                _ensureDraftThrough(value);
-                              });
-                            }),
-                        const SizedBox(height: 16),
-                        Text(
-                            previewMaxRank >= editableFrom
-                                ? '规则：1-${previewMaxRank} 重；${editableFrom}-${previewMaxRank} 重可编辑，之前规则锁定'
-                                : '规则：1-${previewMaxRank} 重；当前规则已锁定，提高最高重后可编辑新增重数',
-                            style: const TextStyle(color: muted, fontSize: 12)),
-                        const SizedBox(height: 10),
-                        Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                                color: const Color(0xfff7faf8),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: line)),
-                            child: Column(children: [
-                              for (var rank = 1;
-                                  rank <= previewMaxRank;
-                                  rank++) ...[
-                                Row(children: [
-                                  SizedBox(
-                                      width: 56,
-                                      child: Text('$rank 重',
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              color: ink))),
-                                  _ruleValue(
-                                      rank: rank,
-                                      value: rankMultipliers[rank] ?? 0,
-                                      enabled: rank >= editableFrom,
-                                      label: '首领倍率',
-                                      onChanged: (text) {
-                                        final value = double.tryParse(text);
-                                        if (value != null && value >= 0) {
-                                          rankMultipliers[rank] = value;
-                                        }
-                                      }),
-                                  const SizedBox(width: 10),
-                                  _ruleValue(
-                                      rank: rank,
-                                      value: threeSkillBonuses[rank] ?? 0,
-                                      enabled: rank >= editableFrom,
-                                      label: '3本额外精耐',
-                                      onChanged: (text) {
-                                        final value = double.tryParse(text);
-                                        if (value != null && value >= 0) {
-                                          threeSkillBonuses[rank] = value;
-                                        }
-                                      })
-                                ]),
-                                if (rank < previewMaxRank)
-                                  const Divider(height: 12)
-                              ]
-                            ]))
-                      ])))),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('取消')),
-            FilledButton(
-                onPressed: () {
-                  final rank = int.tryParse(controller.text);
-                  if (rank != null && rank > 0 && rank <= 99) {
-                    Navigator.pop(
-                        context,
-                        MaxSkillRankSettings(
-                            maxSkillRank: rank,
-                            rankMultipliers: {...rankMultipliers},
-                            threeSkillBonuses: {...threeSkillBonuses}));
-                  }
-                },
-                child: const Text('保存'))
-          ]);
 }
 
 class BossSkillTile extends StatelessWidget {
-  const BossSkillTile({required this.skill, required this.onTap, super.key});
+  const BossSkillTile({required this.skill, super.key});
   final Skill skill;
-  final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(9),
-      child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-              color: skill.tradable
-                  ? const Color(0xfff4edfb)
-                  : const Color(0xfff7f9f8),
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(
-                  color: skill.tradable ? const Color(0xffdec9f2) : line)),
-          child: Text(managementSkillName(skill),
-              style: TextStyle(
-                  color: skill.tradable ? purpleColor : ink,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600))));
+  Widget build(BuildContext context) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+          color: skill.tradable ? const Color(0xfff4edfb) : softSurface,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+              color: skill.tradable ? const Color(0xffdec9f2) : line)),
+      child: _CatalogName(managementSkillName(skill),
+          style: TextStyle(
+              color: skill.tradable ? purpleColor : ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w600)));
 }
 
 class SettingsPage extends StatelessWidget {
@@ -7328,6 +7376,17 @@ class SettingsPage extends StatelessWidget {
               const Icon(Icons.chevron_right, color: muted, size: 20)
             ]),
             onTap: () => _selectThemeMode(context)),
+        const SizedBox(height: 10),
+        _SettingCard(
+            icon: Icons.image_outlined,
+            title: '魔盒图标',
+            subtitle: '已匹配 ${store.matchedBossIconCount} 个首领 · ${store.matchedSkillIconCount} 个技能'
+                '${store.jx3boxIconMessage == null ? '' : ' · ${store.jx3boxIconMessage}'}',
+            trailing: store.jx3boxIconsBusy
+                ? const SizedBox(width: 16, height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Text('更新', style: TextStyle(color: teal, fontSize: 12)),
+            onTap: () => unawaited(store.refreshJx3boxIcons())),
         const SizedBox(height: 10),
         _SettingCard(
             icon: Icons.folder_open_outlined,
@@ -7360,7 +7419,7 @@ class SettingsPage extends StatelessWidget {
         _SettingCard(
             icon: Icons.edit_note_outlined,
             title: '首领管理',
-            subtitle: '${store.bosses.length} 个首领 · 管理首领和所属技能',
+            subtitle: '${store.bosses.length} 个首领 · 查看属性和所属技能',
             onTap: () => store.setPage(6)),
         const SizedBox(height: 10),
         const _UpdateSettingCard(),
@@ -7578,10 +7637,11 @@ class _SettingCard extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           decoration: BoxDecoration(
+              color: Colors.white,
               border: Border.all(color: line),
               borderRadius: BorderRadius.circular(10)),
           child: Row(children: [
-            Icon(icon, color: teal, size: 21),
+            Icon(icon, color: teal, size: 20),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
@@ -8237,32 +8297,44 @@ class MetricCard extends StatelessWidget {
   Widget build(BuildContext context) => SizedBox(
       width: width ?? 180,
       height: height,
-      child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: CardShell(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Icon(icon, color: accent, size: 18),
-                      const SizedBox(width: 6),
-                      Expanded(
-                          child: Text(label,
-                              maxLines: 2,
-                              textAlign: TextAlign.right,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: muted, fontSize: 12, height: 1.15)))
-                    ]),
-                    const SizedBox(height: 14),
-                    Text(value,
-                        style: TextStyle(
-                            color: accent,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800))
-                  ]))));
+      child: Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+              side: const BorderSide(color: line),
+              borderRadius: BorderRadius.circular(10)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+              onTap: onTap,
+              child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(children: [
+                          Expanded(
+                              child: Text(label,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      color: muted, fontSize: 12, height: 1.25))),
+                          const SizedBox(width: 6),
+                          Icon(icon, color: accent, size: 18),
+                        ]),
+                        const SizedBox(height: 10),
+                        Row(children: [
+                          Expanded(child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(value,
+                                  style: const TextStyle(
+                                      color: ink,
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.w600)))),
+                          if (onTap != null)
+                            const Icon(Icons.chevron_right, color: muted, size: 16)
+                        ])
+                      ])))));
 }
 
 class CardShell extends StatelessWidget {
@@ -8277,7 +8349,7 @@ class CardShell extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: line)),
       child: child);
 }
@@ -8320,8 +8392,8 @@ class RankBadge extends StatelessWidget {
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(vertical: 5),
         decoration: BoxDecoration(
-            color: color.withOpacity(.11),
-            borderRadius: BorderRadius.circular(7)),
+            color: softSurface,
+            borderRadius: BorderRadius.circular(5)),
         child: Text(rank == 0 ? '未学' : '$rank重',
             style: TextStyle(
                 color: color, fontWeight: FontWeight.w800, fontSize: 12)));
@@ -8335,7 +8407,7 @@ class StatPill extends StatelessWidget {
   Widget build(BuildContext context) => Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
       decoration: BoxDecoration(
-          color: const Color(0xfff7f9f8),
+          color: softSurface,
           borderRadius: BorderRadius.circular(7)),
       child: Text(label,
           style: const TextStyle(
@@ -8358,18 +8430,18 @@ class SkillChip extends StatelessWidget {
       child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
-              color: purple ? const Color(0xfff4edfb) : const Color(0xfff7f9f8),
+              color: purple ? const Color(0xfff4edfb) : softSurface,
               borderRadius: BorderRadius.circular(8),
               border:
                   Border.all(color: purple ? const Color(0xffdec9f2) : line)),
-          child: Text(name,
+          child: _CatalogName(name,
               style: TextStyle(
                   color: purple ? purpleColor : ink,
                   fontSize: 12,
                   fontWeight: FontWeight.w600))));
 }
 
-const purpleColor = Color(0xff8d54c7);
+const purpleColor = purple;
 String formatNumber(num value) => value
     .round()
     .toString()
@@ -8436,10 +8508,10 @@ class _RankStepButton extends StatelessWidget {
           style: IconButton.styleFrom(
               foregroundColor: teal,
               disabledForegroundColor: muted.withValues(alpha: .35),
-              backgroundColor: const Color(0xffedf7f3),
-              disabledBackgroundColor: const Color(0xfff5f7f6),
+              backgroundColor: softSurface,
+              disabledBackgroundColor: Colors.transparent,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(6))),
+                  borderRadius: BorderRadius.circular(5))),
           iconSize: 17,
           icon: Icon(icon)));
 }
@@ -8477,34 +8549,23 @@ Future<void> showSkillRankDialog(BuildContext context, SkillStore store,
 }
 
 Future<void> showSkillDialog(
-    BuildContext context, SkillStore store, Skill skill,
-    {bool allowNameEdit = false}) async {
-  final nameController = TextEditingController(text: skill.name);
-  final current = store.level(store.selectedCharacterId, skill.id);
-  var selectedLevel = current;
-  var tradable = skill.tradable;
+    BuildContext context, SkillStore store, Skill skill) async {
+  var selectedLevel = store.level(store.selectedCharacterId, skill.id);
   await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
           builder: (context, setState) => AlertDialog(
-                  title: Text(allowNameEdit ? '编辑技能' : skill.name),
+                  title: Text(skill.name),
                   content: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (allowNameEdit) ...[
-                          TextField(
-                              controller: nameController,
-                              decoration:
-                                  const InputDecoration(labelText: '技能名称')),
-                          const SizedBox(height: 12)
-                        ],
                         Text(store.bossForSkill(skill.id)?.name ?? '技能',
                             style: const TextStyle(color: muted, fontSize: 12)),
                         const SizedBox(height: 14),
                         Row(children: [
-                          Text(allowNameEdit ? '统一重数' : '当前重数',
-                              style: const TextStyle(
+                          const Text('当前重数',
+                              style: TextStyle(
                                   fontSize: 13, fontWeight: FontWeight.w400)),
                           const Spacer(),
                           _RankPicker(
@@ -8512,57 +8573,19 @@ Future<void> showSkillDialog(
                               maxRank: store.maxSkillRank,
                               onChanged: (value) =>
                                   setState(() => selectedLevel = value))
-                        ]),
-                        if (allowNameEdit) ...[
-                          const SizedBox(height: 10),
-                          CheckboxListTile(
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              value: tradable,
-                              title: const Text('可交易技能',
-                                  style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w400)),
-                              subtitle: const Text('紫色显示并进入可交易技能统计',
-                                  style: TextStyle(color: muted, fontSize: 11)),
-                              onChanged: (value) =>
-                                  setState(() => tradable = value ?? false)),
-                        ] else ...[
-                          const SizedBox(height: 12),
-                          const Text('名称、可交易状态和删除请前往首领技能管理。',
-                              style: TextStyle(color: muted, fontSize: 11))
-                        ],
+                        ])
                       ]),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(context),
                         child: const Text('取消')),
-                    if (allowNameEdit)
-                      TextButton(
-                          onPressed: () {
-                            final boss = store.bossForSkill(skill.id);
-                            if (boss != null) {
-                              store.removeSkillFromBoss(boss, skill);
-                            }
-                            Navigator.pop(context);
-                          },
-                          child: const Text('删除技能',
-                              style: TextStyle(color: Colors.redAccent))),
                     FilledButton(
                         onPressed: () {
-                          if (allowNameEdit) {
-                            store.renameSkill(skill, nameController.text);
-                            store.setSkillTradable(skill, tradable);
-                            store.setLevelForAllCharacters(
-                                skill.id, selectedLevel);
-                          } else {
-                            store.setLevel(skill.id, selectedLevel);
-                          }
+                          store.setLevel(skill.id, selectedLevel);
                           Navigator.pop(context);
                         },
                         child: const Text('保存'))
                   ])));
-  nameController.dispose();
 }
 
 Future<void> showImportantDialog(BuildContext context, SkillStore store) async {
@@ -8580,7 +8603,7 @@ Future<void> showImportantDialog(BuildContext context, SkillStore store) async {
           builder: (context, setState) => AlertDialog(
                   title: const Text('添加重要技能'),
                   content: skillNames.isEmpty
-                      ? const Text('暂无已有技能，请先在首领管理中录入技能。')
+                      ? const Text('暂无可关注的技能，请等待首领技能数据更新。')
                       : Column(mainAxisSize: MainAxisSize.min, children: [
                           _NameAutocomplete(
                               controller: controller,
@@ -8639,274 +8662,6 @@ Future<void> showRemoveImportantSkillDialog(
                     child: const Text('移除'))
               ]));
   if (confirmed == true) store.removeImportantSkill(skillName);
-}
-
-Future<void> showAddSkillDialog(
-    BuildContext context, SkillStore store, Boss boss) async {
-  final controller = TextEditingController();
-  var tradable = false;
-  await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-          builder: (context, setState) => AlertDialog(
-                  title: Text('给 ${boss.name} 添加技能'),
-                  content: Column(mainAxisSize: MainAxisSize.min, children: [
-                    TextField(
-                        controller: controller,
-                        autofocus: true,
-                        decoration: const InputDecoration(labelText: '技能名称')),
-                    const SizedBox(height: 10),
-                    CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: tradable,
-                        title: const Text('可交易技能'),
-                        subtitle: const Text('默认关闭，开启后会进入可交易技能统计'),
-                        onChanged: (value) =>
-                            setState(() => tradable = value ?? false))
-                  ]),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('取消')),
-                    FilledButton(
-                        onPressed: () {
-                          store.addSkillToBoss(boss, controller.text,
-                              tradable: tradable);
-                          Navigator.pop(context);
-                        },
-                        child: const Text('保存'))
-                  ])));
-}
-
-Future<void> showBossDialog(BuildContext context, SkillStore store,
-    {Boss? boss}) async {
-  await showDialog<void>(
-      context: context,
-      builder: (context) => _BossEditorDialog(store: store, boss: boss));
-}
-
-class _BossEditorDialog extends StatefulWidget {
-  const _BossEditorDialog({required this.store, this.boss});
-  final SkillStore store;
-  final Boss? boss;
-
-  @override
-  State<_BossEditorDialog> createState() => _BossEditorDialogState();
-}
-
-class _BossEditorDialogState extends State<_BossEditorDialog> {
-  late final TextEditingController name;
-  late final TextEditingController spirit;
-  late final TextEditingController stamina;
-  late final List<SkillDraftController> skillDrafts;
-  late String bossType;
-  String? attributeError;
-
-  @override
-  void initState() {
-    super.initState();
-    final boss = widget.boss;
-    name = TextEditingController(text: boss?.name ?? '');
-    bossType = boss?.type ?? '普通';
-    spirit = TextEditingController(
-        text: boss == null ? '0' : boss.spirit.round().toString());
-    stamina = TextEditingController(
-        text: boss == null ? '0' : boss.stamina.round().toString());
-    skillDrafts = boss == null
-        ? [SkillDraftController()]
-        : boss.skills
-            .map((skill) =>
-                SkillDraftController(skill.name)..tradable = skill.tradable)
-            .toList();
-  }
-
-  @override
-  void dispose() {
-    name.dispose();
-    spirit.dispose();
-    stamina.dispose();
-    for (final draft in skillDrafts) {
-      draft.dispose();
-    }
-    super.dispose();
-  }
-
-  void _save() {
-    final boss = widget.boss;
-    final nextName = name.text.trim();
-    final nextSpirit = int.tryParse(spirit.text);
-    final nextStamina = int.tryParse(stamina.text);
-    if (nextSpirit == null ||
-        nextStamina == null ||
-        nextSpirit + nextStamina != 800) {
-      setState(() => attributeError = '精神提升与耐力提升相加必须等于 800');
-      return;
-    }
-    if (boss == null) {
-      widget.store.addBoss(
-          name: nextName,
-          type: bossType,
-          spirit: nextSpirit.toDouble(),
-          stamina: nextStamina.toDouble(),
-          skillInputs: skillDrafts
-              .map((draft) => SkillInputData(
-                  name: draft.controller.text, tradable: draft.tradable))
-              .toList());
-    } else {
-      widget.store.updateBoss(boss,
-          name: nextName,
-          type: bossType,
-          spirit: nextSpirit.toDouble(),
-          stamina: nextStamina.toDouble());
-    }
-    Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final boss = widget.boss;
-    return AlertDialog(
-        title: Text(boss == null ? '录入新首领' : '编辑首领'),
-        content: SizedBox(
-            width: 560,
-            child: SingleChildScrollView(
-                child: Column(children: [
-              TextField(
-                  controller: name,
-                  decoration: const InputDecoration(labelText: '首领名称')),
-              const SizedBox(height: 12),
-              Align(
-                  alignment: Alignment.centerLeft,
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('首领类型',
-                            style: TextStyle(color: muted, fontSize: 12)),
-                        const SizedBox(height: 5),
-                        _FilterDropdown<String>(
-                            value: bossType,
-                            values: bossTypeOptions,
-                            itemLabel: (value) => value,
-                            width: 160,
-                            onChanged: (value) =>
-                                setState(() => bossType = value ?? bossType))
-                      ])),
-              const SizedBox(height: 12),
-              Row(children: [
-                Expanded(
-                    child: TextField(
-                        controller: spirit,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly
-                        ],
-                        onChanged: (_) => setState(() => attributeError = null),
-                        decoration: const InputDecoration(labelText: '精神提升'))),
-                const SizedBox(width: 10),
-                Expanded(
-                    child: TextField(
-                        controller: stamina,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly
-                        ],
-                        onChanged: (_) => setState(() => attributeError = null),
-                        decoration: const InputDecoration(labelText: '耐力提升')))
-              ]),
-              if (attributeError != null) ...[
-                const SizedBox(height: 7),
-                Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(attributeError!,
-                        style: const TextStyle(
-                            color: Colors.redAccent, fontSize: 12)))
-              ],
-              if (boss == null) ...[
-                const SizedBox(height: 17),
-                Row(children: [
-                  const Expanded(
-                      child: Text('相关技能',
-                          style: TextStyle(
-                              color: ink, fontWeight: FontWeight.w800))),
-                  TextButton.icon(
-                      onPressed: () => setState(
-                          () => skillDrafts.add(SkillDraftController())),
-                      icon: const Icon(Icons.add, size: 17),
-                      label: const Text('添加一条'))
-                ]),
-                const SizedBox(height: 4),
-                ...skillDrafts.asMap().entries.map((entry) {
-                  final draft = entry.value;
-                  return Padding(
-                      padding: const EdgeInsets.only(bottom: 9),
-                      child: Row(children: [
-                        Expanded(
-                            child: TextField(
-                                controller: draft.controller,
-                                decoration: InputDecoration(
-                                    labelText: '技能名称 ${entry.key + 1}'))),
-                        const SizedBox(width: 6),
-                        Tooltip(
-                            message: '默认不可交易',
-                            child:
-                                Row(mainAxisSize: MainAxisSize.min, children: [
-                              Checkbox(
-                                  value: draft.tradable,
-                                  activeColor: purple,
-                                  onChanged: (value) => setState(
-                                      () => draft.tradable = value ?? false)),
-                              const Text('可交易', style: TextStyle(fontSize: 12))
-                            ])),
-                        IconButton(
-                            tooltip: '删除这一条',
-                            onPressed: skillDrafts.length == 1
-                                ? null
-                                : () => setState(() {
-                                      final removed =
-                                          skillDrafts.removeAt(entry.key);
-                                      removed.dispose();
-                                    }),
-                            icon: const Icon(Icons.remove_circle_outline,
-                                color: muted))
-                      ]));
-                })
-              ] else
-                const Padding(
-                    padding: EdgeInsets.only(top: 16),
-                    child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text('技能可在首领卡片中点击后编辑、删除或新增。',
-                            style: TextStyle(color: muted, fontSize: 12))))
-            ]))),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context), child: const Text('取消')),
-          FilledButton(
-              onPressed: _save, child: Text(boss == null ? '保存并同步角色' : '保存首领'))
-        ]);
-  }
-}
-
-Future<void> showDeleteBossDialog(
-    BuildContext context, SkillStore store, Boss boss) async {
-  await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-              title: const Text('删除首领'),
-              content: Text('确定删除「${boss.name}」及其全部技能吗？相关角色的重数也会一并删除。'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('取消')),
-                FilledButton(
-                    style: FilledButton.styleFrom(
-                        backgroundColor: Colors.redAccent),
-                    onPressed: () {
-                      store.removeBoss(boss);
-                      Navigator.pop(context);
-                    },
-                    child: const Text('删除'))
-              ]));
 }
 
 Future<void> showCharacterDialog(BuildContext context, SkillStore store,
@@ -8978,6 +8733,7 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                               values: schoolOptions,
                               width: 215,
                               itemLabel: (value) => value,
+                              itemIcon: _schoolFilterIcon,
                               onChanged: (value) => setState(() {
                                     school = value ?? school;
                                     final minds = schoolMindPositions[school];
@@ -8992,6 +8748,7 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                   : schoolMindPositions[school]!.keys.toList(),
                               width: 215,
                               itemLabel: (value) => value,
+                              itemIcon: _mindFilterIcon,
                               onChanged: (value) => setState(() {
                                     mind = value ?? mind;
                                     position = schoolMindPositions[school]
@@ -9043,7 +8800,7 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 8),
                                             decoration: BoxDecoration(
-                                                color: const Color(0xfff7f9f8),
+                                                color: softSurface,
                                                 borderRadius:
                                                     BorderRadius.circular(12),
                                                 border:
@@ -9519,6 +9276,9 @@ String? _prepareOcrImage(String path) {
 Map<String, int> parseCharacterImageOcr(
     List<dynamic> raw, SkillStore store, String gender) {
   final rankHeaders = {
+    '十三重': 13,
+    '十二重': 12,
+    '十一重': 11,
     '十重': 10,
     '九重': 9,
     '八重': 8,
@@ -9535,10 +9295,8 @@ Map<String, int> parseCharacterImageOcr(
       .where((skill) => skillAppliesToGender(skill, gender))
       .toList();
   final levels = <String, int>{};
-  // The game's skill overview is ordered from ten ranks downward. The top
-  // heading is often clipped by the currency bar, so treat the first block as
-  // ten ranks even when OCR misses that heading.
-  var currentRank = 10;
+  // The highest-rank section is often clipped by the currency bar.
+  var currentRank = store.maxSkillRank;
   String normalize(String value) =>
       value.replaceAll(RegExp(r'[^\u3400-\u9fffA-Za-z0-9]'), '');
   int editDistance(String left, String right) {
@@ -9619,7 +9377,7 @@ Map<String, int> parseCharacterImageOcr(
       .toList()
     ..sort((left, right) => (left['y'] as num).compareTo(right['y'] as num));
   final rankPositions = <(double, int)>[];
-  var lastHeader = 10;
+  var lastHeader = store.maxSkillRank;
   var lastHeaderY = 0.0;
   for (final item in positioned) {
     final header = rankHeaders[normalize(item['text']?.toString() ?? '')];
@@ -9708,37 +9466,13 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                 return strategyDescending! ? -comparison : comparison;
               });
             }
-            const multipliers = [0, 1, 2, 3, 4, 5, 7, 10, 15, 22.5, 33.75];
-            final allLevels = store.bosses
-                .expand((boss) => boss.skills)
-                .where((skill) => skillAppliesToGender(skill, gender))
-                .map(levelFor)
-                .toList();
-            double threshold = 0;
-            const bonuses = [
-              0,
-              100,
-              200,
-              300,
-              400,
-              2000,
-              6000,
-              8000,
-              10000,
-              12000,
-              14000
-            ];
-            for (var rank = 1; rank <= 10; rank++) {
-              if (allLevels.where((level) => level >= rank).length > 2) {
-                threshold += bonuses[rank];
-              }
-            }
+            final collectionBonus =
+                store.thresholdBonusForLevels(gender, levelFor);
             double stat(bool spirit) =>
-                10000 +
-                threshold +
+                baseCharacterStat + collectionBonus +
                 store.bosses.fold<double>(0, (sum, boss) {
                   final base = bossStatForGender(boss, gender, spirit);
-                  return sum + base * multipliers[rankFor(boss)];
+                  return sum + base * store._multiplier(rankFor(boss));
                 });
             return AlertDialog(
                 title: const Text('角色技能预览'),
@@ -9746,6 +9480,8 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                     width: 620,
                     height: 620,
                     child: Column(children: [
+                      const Text(collectionBonusEstimateMessage,
+                          style: TextStyle(color: muted, fontSize: 11)),
                       Row(children: [
                         Expanded(
                             child: MetricCard(
@@ -9760,7 +9496,7 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                                 width: double.infinity,
                                 label: '耐力值',
                                 value: formatNumber(stat(false)),
-                                accent: const Color(0xff69a991),
+                                accent: staminaAccent,
                                 icon: Icons.shield_outlined))
                       ]),
                       const SizedBox(height: 12),
@@ -9788,7 +9524,7 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                         horizontal: 14),
-                                                color: const Color(0xfff7f9f8),
+                                                color: softSurface,
                                                 child: Row(children: [
                                                   const Expanded(
                                                       flex: 4,
@@ -9874,8 +9610,8 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                                               Builder(builder: (context) {
                                                 final progress =
                                                     progressFor(boss);
-                                                final multiplier = multipliers[
-                                                    progress.completedRank];
+                                                final multiplier = store
+                                                    ._multiplier(progress.completedRank);
                                                 return InkWell(
                                                     onTap: () => setState(() {
                                                           if (!expandedBossIds
@@ -9958,7 +9694,7 @@ class _DraftPreviewSkillRow extends StatelessWidget {
             flex: 4,
             child: Padding(
                 padding: const EdgeInsets.only(left: 20),
-                child: Text(skillNameForGender(skill, gender),
+                child: _CatalogName(skillNameForGender(skill, gender),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

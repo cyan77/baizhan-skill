@@ -26,7 +26,7 @@ void main() {
         school: '万花',
         mind: '花间游',
         position: '输出',
-        levels: const {'skill': 9},
+        levels: const {'skill': 12},
       ),
     );
     store.selectedCharacterId = 'character';
@@ -53,7 +53,7 @@ void main() {
         final store = fixture();
         store.skillPageFilters[pageId] = (
           characterId: 'all',
-          maxRank: 9,
+          maxRank: 12,
           query: '',
         );
         await mount(
@@ -72,7 +72,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('增加一重'));
         await tester.pumpAndSettle();
-        expect(store.level('character', 'skill'), 10);
+        expect(store.level('character', 'skill'), 13);
         expect(find.text('快照技能'), findsOneWidget);
         expect(find.text('快照角色'), findsOneWidget);
         expect(find.text('1/1 个角色已全部收集'), findsOneWidget);
@@ -87,17 +87,17 @@ void main() {
     );
   }
 
-  testWidgets('boss rank results survive 9 to 10 until reapplication', (
+  testWidgets('boss rank results survive 12 to 13 until reapplication', (
     tester,
   ) async {
     final store = fixture();
     store.skillPageFilters[3] = (
       characterId: 'character',
-      maxRank: 9,
+      maxRank: 12,
       query: '',
     );
     await mount(tester, store, () => AllSkillsPage(store: store));
-    store.setLevelForCharacter('character', 'skill', 10);
+    store.setLevelForCharacter('character', 'skill', 13);
     await tester.pumpAndSettle();
     expect(find.text('快照首领'), findsOneWidget);
     await tester.tap(find.text('重新筛选'));
@@ -114,16 +114,16 @@ void main() {
       store: store, character: store.characters.single));
     await tester.tap(find.text('全部重数'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('9 重及以下'));
+    await tester.tap(find.text('12 重及以下'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '快照');
     await tester.pumpAndSettle();
     store.bosses.single.name = '编辑后首领';
-    store.setLevelForCharacter('character', 'skill', 10);
+    store.setLevelForCharacter('character', 'skill', 13);
     await tester.pumpAndSettle();
     expect(find.text('快照技能'), findsOneWidget);
     expect(find.text('编辑后首领'), findsOneWidget);
-    expect(find.text('10 重'), findsOneWidget);
+    expect(find.text('13 重'), findsOneWidget);
     await tester.tap(find.text('重新筛选'));
     await tester.pumpAndSettle();
     expect(find.text('快照技能'), findsNothing);
@@ -139,7 +139,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('只看未完成'));
     await tester.pumpAndSettle();
-    store.setLevelForCharacter('character', 'skill', 10);
+    store.setLevelForCharacter('character', 'skill', 13);
     await tester.pumpAndSettle();
     expect(find.text('快照首领'), findsOneWidget);
     await tester.enterText(find.byWidgetPredicate((widget) =>
@@ -174,7 +174,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('快照首领'));
       await tester.pumpAndSettle();
-      store.setLevelForCharacter('character', 'skill', 10);
+      store.setLevelForCharacter('character', 'skill', 13);
       await tester.pumpAndSettle();
       expect(find.text('快照首领'), findsOneWidget);
       expect(find.text('快照角色'), findsOneWidget);

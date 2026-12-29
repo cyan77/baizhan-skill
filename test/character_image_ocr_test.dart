@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   SkillStore testStore() {
-    final store = SkillStore();
+    final store = SkillStore()..maxSkillRank = 10;
     store.bosses
         .add(Boss(id: 'boss', name: '测试', spirit: 400, stamina: 400, skills: [
       Skill(id: 'one', name: '万花金创药'),
@@ -13,6 +13,21 @@ void main() {
     ]));
     return store;
   }
+
+  test('reads thirteen, twelve and eleven rank headings', () {
+    final store = testStore()..maxSkillRank = 13;
+    final result = parseCharacterImageOcr([
+      {'text': '十三重'},
+      {'text': '万花金创药'},
+      {'text': '十二重'},
+      {'text': '阴阳术退散'},
+      {'text': '十一重'},
+      {'text': '火魅指'},
+      {'text': '十重'},
+      {'text': '画影飞赴'},
+    ], store, '女性');
+    expect(result, {'万花金创药': 13, '阴阳术退散': 12, '火魅指': 11, '画影飞赴': 10});
+  });
 
   test('assumes the clipped first section is ten ranks', () {
     final result = parseCharacterImageOcr([

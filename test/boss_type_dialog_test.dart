@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baizhan_skill/main.dart';
+import 'package:baizhan_skill/training_book.dart';
 import 'package:baizhan_skill/boss_catalog_service.dart';
 import 'package:baizhan_skill/sync_service.dart';
 import 'package:baizhan_skill/update_service.dart';
@@ -202,8 +203,8 @@ void main() {
     final boss = Boss(
         id: 'progress-boss',
         name: '进度 Boss',
-        spirit: 240,
-        stamina: 560,
+        spirit: 24,
+        stamina: 56,
         skills: List.generate(
             4, (index) => Skill(id: 'progress-$index', name: '技能$index')));
     final character = CharacterData(
@@ -235,8 +236,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'summary-boss',
         name: '汇总首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'summary-skill-1', name: '汇总技能'),
           Skill(id: 'summary-skill-2', name: '汇总技能')
@@ -263,14 +264,14 @@ void main() {
     final highBoss = Boss(
         id: 'high-boss',
         name: '高进度首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [Skill(id: 'high-skill', name: '高进度技能')]);
     final lowBoss = Boss(
         id: 'low-boss',
         name: '低进度首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [Skill(id: 'low-skill', name: '低进度技能')]);
     final character = CharacterData(
         id: 'sort-character',
@@ -313,8 +314,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'featured-boss',
         name: '汇总首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'important-skill', name: '测试重要技能'),
           Skill(id: 'tradable-skill', name: '测试可交易技能', tradable: true)
@@ -326,7 +327,7 @@ void main() {
         school: '万花',
         mind: '花间游',
         position: '输出',
-        levels: const {'important-skill': 10, 'tradable-skill': 8}));
+        levels: const {'important-skill': 13, 'tradable-skill': 11}));
     store.characters.add(CharacterData(
         id: 'completed-featured-character',
         name: '已完成角色',
@@ -334,7 +335,7 @@ void main() {
         school: '万花',
         mind: '花间游',
         position: '输出',
-        levels: const {'important-skill': 10, 'tradable-skill': 10}));
+        levels: const {'important-skill': 13, 'tradable-skill': 13}));
     store.importantSkills.add('测试重要技能');
     store.purpleSkills.add('测试可交易技能');
 
@@ -377,7 +378,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('增加一重'));
     await tester.pumpAndSettle();
-    expect(store.skillLevelForName('featured-character', '测试可交易技能'), 10);
+    expect(store.skillLevelForName('featured-character', '测试可交易技能'), 13);
     expect(find.text('测试可交易技能'), findsOneWidget);
     expect(find.text('汇总角色'), findsOneWidget);
     expect(find.text('1/1 个角色已全部收集'), findsOneWidget);
@@ -400,8 +401,8 @@ void main() {
         id: 'progress-view-boss',
         name: '进度视图首领',
         type: '精英',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'progress-view-skill-1', name: '进度技能一', tradable: true),
           Skill(id: 'progress-view-skill-2', name: '进度技能二')
@@ -422,8 +423,8 @@ void main() {
           mind: '花间游',
           position: '输出',
           levels: const {
-            'progress-view-skill-1': 10,
-            'progress-view-skill-2': 10
+            'progress-view-skill-1': 13,
+            'progress-view-skill-2': 13
           }),
       CharacterData(
           id: 'incomplete-character',
@@ -538,8 +539,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'preview-boss',
         name: '预览首领',
-        spirit: 240,
-        stamina: 560,
+        spirit: 24,
+        stamina: 56,
         skills: [skill]));
     final overrides = <String, int>{};
 
@@ -577,8 +578,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'narrow-boss',
         name: '窄卡片首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'one', name: '窄技能一'),
           Skill(id: 'two', name: '窄技能二')
@@ -603,7 +604,10 @@ void main() {
                         HomeBookNeeds(store: store, character: character))))));
 
     expect(tester.takeException(), isNull);
-    expect(find.text('通本4'), findsOneWidget);
+    expect(find.text(trainingBookName), findsOneWidget);
+    expect(find.text('13 本'), findsOneWidget);
+    expect(find.text('通本1'), findsNothing);
+    expect(find.text('通本4'), findsNothing);
   });
 
   testWidgets('home character labels and filters show the requested details',
@@ -654,70 +658,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('editing a Boss type closes its menu and saves cleanly',
-      (tester) async {
-    final store = SkillStore();
-    final boss = Boss(
-        id: 'test-boss',
-        name: '测试 Boss',
-        spirit: 400,
-        stamina: 400,
-        skills: []);
-    store.bosses.add(boss);
-
-    await tester.pumpWidget(AnimatedBuilder(
-        animation: store,
-        builder: (context, child) => MaterialApp(
-            home: Scaffold(
-                body: Builder(
-                    builder: (context) => TextButton(
-                        onPressed: () =>
-                            showBossDialog(context, store, boss: boss),
-                        child: const Text('编辑首领')))))));
-
-    await tester.tap(find.text('编辑首领'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('普通'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('精英'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('保存首领'));
-    await tester.pumpAndSettle();
-
-    expect(tester.takeException(), isNull);
-    expect(boss.type, '精英');
-    expect(find.byType(AlertDialog), findsNothing);
-  });
-
-  testWidgets('Boss attributes must add up to 800', (tester) async {
-    final store = SkillStore();
-    final boss = Boss(
-        id: 'attribute-test',
-        name: '属性测试',
-        spirit: 400,
-        stamina: 400,
-        skills: []);
-    store.bosses.add(boss);
-
-    await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-            body: Builder(
-                builder: (context) => TextButton(
-                    onPressed: () => showBossDialog(context, store, boss: boss),
-                    child: const Text('编辑首领'))))));
-
-    await tester.tap(find.text('编辑首领'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.widgetWithText(TextField, '精神提升'), '300');
-    await tester.tap(find.text('保存首领'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('精神提升与耐力提升相加必须等于 800'), findsOneWidget);
-    expect(find.byType(AlertDialog), findsOneWidget);
-    expect(boss.spirit, 400);
-    expect(boss.stamina, 400);
-  });
-
   testWidgets('Boss management supports drag ordering', (tester) async {
     final store = SkillStore();
     store.bosses.addAll([
@@ -735,18 +675,66 @@ void main() {
     expect(store.bosses.map((boss) => boss.id), ['second', 'first']);
   });
 
-  testWidgets('closing max skill rank dialog disposes cleanly', (tester) async {
+  testWidgets('Boss catalogue is read-only except for display ordering',
+      (tester) async {
     final store = SkillStore();
+    final boss = Boss(
+        id: 'catalogue',
+        name: '资料首领',
+        spirit: 24,
+        stamina: 56,
+        skills: [Skill(id: 'catalogue-skill', name: '资料技能', tradable: true)]);
+    store.bosses.add(boss);
     await tester.pumpWidget(MaterialApp(home: BossPage(store: store)));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('最高重 10 重'));
+    for (final label in [
+      '录入新首领', '导出全部', '增量导入',
+      '最高重 13 重', '检查数据更新'
+    ]) {
+      expect(find.text(label), findsNothing);
+    }
+    for (final tooltip in ['编辑首领', '删除首领', '新增技能']) {
+      expect(find.byTooltip(tooltip), findsNothing);
+    }
+    expect(find.text('资料首领'), findsOneWidget);
+    expect(find.text('资料技能'), findsOneWidget);
+    expect(find.text('精 +24'), findsOneWidget);
+    expect(find.text('耐 +56'), findsOneWidget);
+    expect(find.byIcon(Icons.drag_indicator), findsOneWidget);
+    await tester.tap(find.text('资料技能'), warnIfMissed: false);
     await tester.pumpAndSettle();
-    expect(find.text('设置技能最高重'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(boss.skills.single.tradable, isTrue);
+    expect(tester.takeException(), isNull);
+  });
 
-    await tester.tap(find.text('取消'));
+  testWidgets('character skill dialog edits rank only', (tester) async {
+    final store = SkillStore();
+    final skill = Skill(id: 'skill', name: '测试技能', tradable: true);
+    store.bosses.add(Boss(
+        id: 'boss', name: '测试首领', spirit: 40, stamina: 40, skills: [skill]));
+    final character = CharacterData(
+        id: 'character', name: '测试角色', gender: '女性', school: '万花',
+        mind: '花间游', position: '输出', levels: {'skill': 1});
+    store.characters.add(character);
+    store.selectedCharacterId = character.id;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+        builder: (context) => TextButton(
+            onPressed: () => showSkillDialog(context, store, skill),
+            child: const Text('查看重数'))))));
+    await tester.tap(find.text('查看重数'));
     await tester.pumpAndSettle();
-    expect(find.text('设置技能最高重'), findsNothing);
+    expect(find.text('当前重数'), findsOneWidget);
+    expect(find.text('技能名称'), findsNothing);
+    expect(find.text('可交易技能'), findsNothing);
+    expect(find.text('删除技能'), findsNothing);
+    await tester.tap(find.byTooltip('增加一重'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(store.level(character.id, skill.id), 2);
+    expect(skill.tradable, isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -877,8 +865,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'edit-preview-boss',
         name: '编辑预览首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [Skill(id: 'edit-preview-skill', name: '编辑预览技能')]));
     final character = CharacterData(
         id: 'edit-preview-character',
@@ -924,8 +912,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'boss',
         name: 'Boss',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'skill-a', name: '技能 A'),
           Skill(id: 'skill-b', name: '技能 B')
@@ -946,8 +934,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'batch-edit-boss',
         name: '批量编辑首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'batch-edit-a', name: '批量技能 A'),
           Skill(id: 'batch-edit-b', name: '批量技能 B')
@@ -985,15 +973,19 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('book needs follow the source workbook formulas', () {
+  test('book needs sum current-season costs for applicable skills only', () {
     final store = SkillStore();
-    final skills = List.generate(
-        7, (index) => Skill(id: 'book-$index', name: '通本技能$index'));
+    final skills = [
+      ...List.generate(14,
+          (index) => Skill(id: 'book-$index', name: '通本技能$index')),
+      Skill(id: 'gender-only', name: '蛮熊碎颅击'),
+      Skill(id: 'unlearned', name: '未学习技能')
+    ];
     store.bosses.add(Boss(
         id: 'book-boss',
         name: '通本首领',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: skills));
     final character = CharacterData(
         id: 'book-character',
@@ -1002,43 +994,59 @@ void main() {
         school: '未设置',
         mind: '未设置',
         position: '输出',
-        levels: const {
-          'book-0': 0,
-          'book-1': 1,
-          'book-2': 2,
-          'book-3': 3,
-          'book-4': 4,
-          'book-5': 5,
-          'book-6': 6
+        levels: {
+          for (var rank = 0; rank <= 13; rank++) 'book-$rank': rank,
+          'gender-only': 0,
+          'removed-skill': 0,
         });
     store.characters.add(character);
 
-    expect(store.bookNeeds(character.id),
-        {'通本1': 20, '通本2': 4, '通本3': 5, '通本4': 6});
+    // Nine ranks 0–8 at eight books each, plus ranks 9 and 10,
+    // and one unlearned skill. Gender-inapplicable and stale IDs excluded.
+    expect(store.bookNeeds(character.id), 9 * 8 + 7 + 5 + 8);
+    expect(store.bookNeeds('missing-character'), 0);
+    final male = CharacterData(
+        id: 'book-male',
+        name: '男性角色',
+        gender: '男性',
+        school: '未设置',
+        mind: '未设置',
+        position: '输出',
+        levels: character.levels);
+    store.characters.add(male);
+    expect(store.bookNeeds(male.id), 100);
+    for (final skill in skills) {
+      character.levels[skill.id] = 11;
+    }
+    expect(store.bookNeeds(character.id), 0);
+    store.dispose();
   });
 
   test('skill rank rules unlock only the newly added rank range', () {
     final store = SkillStore();
 
-    expect(store.statRules.editableFromRank, 11);
+    expect(store.maxSkillRank, 13);
+    expect(store.statRules.editableFromRank, 14);
     expect(store.statRules.rankMultipliers[10], 33.75);
-    expect(store.statRules.threeSkillBonuses[7], 8000);
+    expect(store.statRules.rankMultipliers[11], 56.25);
+    expect(store.statRules.rankMultipliers[12], 80);
+    expect(store.statRules.rankMultipliers[13], 125);
 
-    store.setMaxSkillRank(12);
-    expect(store.statRules.editableFromRank, 11);
-    expect(store.statRules.rankMultipliers.containsKey(11), isTrue);
-    expect(store.statRules.rankMultipliers.containsKey(12), isTrue);
+    store.setMaxSkillRank(15);
+    expect(store.statRules.editableFromRank, 14);
+    expect(store.statRules.rankMultipliers.containsKey(14), isTrue);
+    expect(store.statRules.rankMultipliers.containsKey(15), isTrue);
 
     store.applyMaxSkillRankSettings(
-        value: 12,
-        rankMultipliers: const {11: 41.5, 12: 52.5},
-        threeSkillBonuses: const {11: 16000, 12: 18000});
-    expect(store.statRules.rankMultipliers[11], 41.5);
-    expect(store.statRules.threeSkillBonuses[12], 18000);
+        value: 15,
+        rankMultipliers: const {11: 41.5, 14: 190, 15: 285},
+        threeSkillBonuses: const {});
+    expect(store.statRules.rankMultipliers[11], 56.25);
+    expect(store.statRules.rankMultipliers[14], 190);
 
-    store.setMaxSkillRank(13);
-    expect(store.statRules.editableFromRank, 13);
-    expect(store.statRules.rankMultipliers[11], 41.5);
+    store.setMaxSkillRank(16);
+    expect(store.statRules.editableFromRank, 16);
+    expect(store.statRules.rankMultipliers[14], 190);
   });
 
   test('the current 1-10 rank rules stay read-only after restoring old data',
@@ -1053,6 +1061,11 @@ void main() {
     );
 
     expect(rules.editableFromRank, 11);
+    expect(rules.rankMultipliers[1], 1);
+    expect(rules.threeSkillBonuses[10], 1000);
+    final restored = BossStatRules.fromJson(rules.toJson(), maxSkillRank: 13);
+    expect(restored.tenSkillBonuses[11], 1440);
+    expect(restored.twentySkillBonuses[13], 2880);
     expect(minimumEditableRankFor(10), 11);
   });
 
@@ -1069,9 +1082,12 @@ void main() {
       'bosses': []
     });
 
-    expect(catalog.rules.rankMultipliers[11], 48.5);
-    expect(catalog.rules.threeSkillBonuses[11], 16000);
-    expect(catalog.rules.editableFromRank, 11);
+    expect(catalog.maxSkillRank, 13);
+    expect(catalog.rules.rankMultipliers[11], 56.25);
+    expect(catalog.rules.threeSkillBonuses[11], 1200);
+    expect(catalog.rules.tenSkillBonuses[11], 1440);
+    expect(catalog.rules.twentySkillBonuses[11], 2160);
+    expect(catalog.rules.editableFromRank, 14);
   });
 
   test('imported skill ranks override the selected default rank', () {
@@ -1079,8 +1095,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'boss',
         name: 'Boss',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [
           Skill(id: 'skill-a', name: '技能 A'),
           Skill(id: 'skill-b', name: '技能 B')
@@ -1104,8 +1120,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'gender-boss',
         name: '杜姬欣/钱宗龙',
-        spirit: 560,
-        stamina: 240,
+        spirit: 56,
+        stamina: 24,
         skills: [
           Skill(id: 's1', name: '剑心通明'),
           Skill(id: 's2', name: '帝骖龙翔'),
@@ -1133,9 +1149,9 @@ void main() {
         '水遁水流闪');
     expect(skillNameForGender(store.bosses.single.skills[3], character.gender),
         '蛮熊碎颅击');
-    expect(bossStatForGender(store.bosses.single, character.gender, true), 240);
+    expect(bossStatForGender(store.bosses.single, character.gender, true), 24);
     expect(
-        bossStatForGender(store.bosses.single, character.gender, false), 560);
+        bossStatForGender(store.bosses.single, character.gender, false), 56);
     expect(store.rankFor(character.id, store.bosses.single), 6);
 
     final female = CharacterData(
@@ -1312,8 +1328,8 @@ void main() {
                     CharacterManagementPage(store: store)))));
     await tester.pumpAndSettle();
 
-    expect(find.text('精神 10,000'), findsOneWidget);
-    expect(find.text('耐力 10,000'), findsOneWidget);
+    expect(find.text('精神 1,000'), findsOneWidget);
+    expect(find.text('耐力 1,000'), findsOneWidget);
     expect(find.text('0% 技能重数进度'), findsOneWidget);
     expect(find.byIcon(Icons.toggle_on_rounded), findsOneWidget);
     await tester.tap(find.byIcon(Icons.toggle_on_rounded));
@@ -1331,8 +1347,8 @@ void main() {
     store.bosses.add(Boss(
         id: 'boss-a',
         name: '旧 Boss',
-        spirit: 400,
-        stamina: 400,
+        spirit: 40,
+        stamina: 40,
         skills: [Skill(id: 'skill-a', name: '保留技能')]));
     store.characters.add(CharacterData(
         id: 'character',
@@ -1364,6 +1380,8 @@ void main() {
 
     expect(store.bossCatalogVersion, 2);
     expect(store.bosses.single.name, '新 Boss');
+    expect(store.bosses.single.spirit, 24);
+    expect(store.bosses.single.stamina, 56);
     expect(store.characters.single.levels['skill-a'], 8);
     expect(store.characters.single.levels['skill-b'], 1);
     expect(store.purpleSkills, contains('新增技能'));
@@ -1518,8 +1536,8 @@ void main() {
       ..bosses.add(Boss(
           id: 'safe-boss',
           name: '保留 Boss',
-          spirit: 400,
-          stamina: 400,
+          spirit: 40,
+          stamina: 40,
           skills: []));
 
     final restored = await store.restoreRemoteBackup(

@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 
+import 'boss_catalog_service.dart';
+
 class CharacterExcelData {
   const CharacterExcelData(
       {required this.name, required this.gender, required this.skillLevels});
@@ -14,7 +16,7 @@ class CharacterExcelData {
 }
 
 class CharacterExcelParser {
-  static CharacterExcelData parse(Uint8List bytes, {int maxSkillRank = 10}) {
+  static CharacterExcelData parse(Uint8List bytes, {int maxSkillRank = currentMaxSkillRank}) {
     final archive = ZipDecoder().decodeBytes(bytes);
     String readEntry(String path) {
       final file = archive.findFile(path);

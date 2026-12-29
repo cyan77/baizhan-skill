@@ -13,13 +13,20 @@ void main() {
     expect(data.skillLevels, {'万花金创药': 8});
   });
 
+  test('imports rank 13 and clamps ranks above the new cap', () {
+    final data = CharacterExcelParser.parse(_characterWorkbook(rank: 13));
+    expect(data.skillLevels, {'万花金创药': 13});
+    final clamped = CharacterExcelParser.parse(_characterWorkbook(rank: 14));
+    expect(clamped.skillLevels, {'万花金创药': 13});
+  });
+
   test('rejects damaged workbooks with a readable format error', () {
     expect(() => CharacterExcelParser.parse(Uint8List.fromList([1, 2, 3])),
         throwsA(anyOf(isA<FormatException>(), isA<ArchiveException>())));
   });
 }
 
-Uint8List _characterWorkbook() {
+Uint8List _characterWorkbook({int rank = 8}) {
   final archive = Archive()
     ..addFile(ArchiveFile.string('xl/workbook.xml', '''
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -37,7 +44,7 @@ Uint8List _characterWorkbook() {
     <row r="2"><c r="A2" t="inlineStr"><is><t>女性</t></is></c></row>
     <row r="4"><c r="A4" t="inlineStr"><is><t>首领名字</t></is></c></row>
     <row r="5"><c r="B5" t="inlineStr"><is><t>万花金创药</t></is></c></row>
-    <row r="6"><c r="B6"><v>8</v></c></row>
+    <row r="6"><c r="B6"><v>$rank</v></c></row>
   </sheetData>
 </worksheet>'''));
   return Uint8List.fromList(ZipEncoder().encode(archive));
