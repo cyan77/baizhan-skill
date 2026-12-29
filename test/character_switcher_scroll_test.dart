@@ -57,7 +57,7 @@ void main() {
     await tester.pumpAndSettle();
     final viewport = tester.getRect(find.byType(ListView));
     final card = tester.getRect(find.ancestor(
-        of: find.text('角色7'), matching: find.byType(AnimatedContainer)));
+        of: find.text('角色7'), matching: find.byType(InkWell)));
     expect(card.right, closeTo(viewport.right, .1));
     expect(card.left, greaterThanOrEqualTo(viewport.left));
     final before = position(tester).pixels;
@@ -77,7 +77,7 @@ void main() {
     await mount(tester, store);
     final viewport = tester.getRect(find.byType(ListView));
     final card = tester.getRect(find.ancestor(
-        of: find.text('角色8'), matching: find.byType(AnimatedContainer)));
+        of: find.text('角色8'), matching: find.byType(InkWell)));
     expect(card.left, greaterThanOrEqualTo(viewport.left));
     expect(card.right, lessThanOrEqualTo(viewport.right));
     expect(position(tester).pixels, greaterThan(0));
