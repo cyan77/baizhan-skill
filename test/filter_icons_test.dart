@@ -69,8 +69,11 @@ void main() {
         widget is TextField && widget.decoration?.hintText == '全部首领');
     await tester.enterText(field, '哈');
     await tester.pumpAndSettle();
-    // The last matching label is the autocomplete option in the overlay.
-    await tester.tap(find.text('哈桑').last);
+    // Select the autocomplete option, not the identically named boss row.
+    final option = find.byKey(
+        const ValueKey('name-autocomplete-option-boss-哈桑'));
+    expect(option, findsOneWidget);
+    await tester.tap(option);
     await tester.pumpAndSettle();
     const iconKey = ValueKey(
         'catalog-icon-https://img.jx3box.com/pve/baizhan/fbcdpanel02_51.png');

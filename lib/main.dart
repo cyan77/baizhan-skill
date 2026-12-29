@@ -3738,6 +3738,7 @@ class _NameAutocompleteState extends State<_NameAutocomplete> {
                                   shrinkWrap: true,
                                   itemCount: values.length,
                                   itemBuilder: (context, index) => InkWell(
+                                      key: ValueKey('name-autocomplete-option-${widget.boss ? 'boss' : 'skill'}-${values[index]}'),
                                       onTap: () => onSelected(values[index]),
                                       child: Padding(
                                           padding: const EdgeInsets.symmetric(
@@ -4898,17 +4899,44 @@ class _CharacterManagementRow extends StatelessWidget {
                   color: character.archived ? muted : teal))
         ]);
     if (compact) {
-      return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(children: [
-              Expanded(child: spirit),
-              const SizedBox(width: 7),
-              Expanded(child: stamina)
-            ]),
-            const SizedBox(height: 4),
-            progressBar
-          ]);
+      Widget compactStat(String label, String value) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+          decoration: BoxDecoration(
+              color: softSurface, borderRadius: BorderRadius.circular(7)),
+          child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text('$label $value',
+                  style: const TextStyle(
+                      color: muted, fontSize: 11, fontWeight: FontWeight.w700))));
+      return Row(children: [
+        Expanded(child: compactStat('精神',
+            formatNumber(store.stat(character.id, true)))),
+        const SizedBox(width: 6),
+        Expanded(child: compactStat('耐力',
+            formatNumber(store.stat(character.id, false)))),
+        const SizedBox(width: 6),
+        Expanded(
+            child: Tooltip(
+                message: '技能重数进度',
+                child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text('进度 ${(progress * 100).round()}%',
+                              style: const TextStyle(color: muted, fontSize: 11))),
+                      const SizedBox(height: 4),
+                      ClipRRect(
+                          borderRadius: BorderRadius.circular(3),
+                          child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 4,
+                              backgroundColor: line,
+                              color: character.archived ? muted : teal))
+                    ])))
+      ]);
     }
     return Wrap(
         spacing: 7,
