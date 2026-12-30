@@ -1,0 +1,72 @@
+import 'package:baizhan_skill/main.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'stat_upgrade_advice_contract.dart' as contract;
+
+void main() {
+  test('upgrade advice calculations', contract.main);
+
+  test('recommendations match character stat calculations for both genders',
+      () {
+    final store = SkillStore();
+    store.bosses.addAll([
+      Boss(
+        id: 'gender-boss',
+        name: '杜姬欣',
+        spirit: 56,
+        stamina: 24,
+        skills: [
+          Skill(id: 'one', name: '剑心通明'),
+          Skill(id: 'two', name: '蛮熊碎颅击'),
+          Skill(id: 'three', name: '技能三'),
+        ],
+      ),
+      Boss(
+        id: 'other',
+        name: '普通首领',
+        spirit: 40,
+        stamina: 40,
+        skills: [
+          for (var i = 0; i < 20; i++) Skill(id: 's$i', name: '技能$i'),
+        ],
+      ),
+    ]);
+    for (final gender in ['女性', '男性']) {
+      final character = CharacterData(
+        id: gender,
+        name: gender,
+        gender: gender,
+        school: '万花',
+        mind: '花间游',
+        position: '输出',
+        levels: {
+          'one': 10,
+          'two': 9,
+          'three': 11,
+          for (var i = 0; i < 20; i++) 's$i': i < 16 ? 11 : 10,
+        },
+      );
+      store.characters.add(character);
+      final overview = store.upgradeOverview(character);
+      expect(overview.exactCount(9), gender == '男性' ? 1 : 0);
+      final beforeSpirit = store.stat(character.id, true);
+      final beforeStamina = store.stat(character.id, false);
+      final original = Map<String, int>.of(character.levels);
+      for (final plan in overview.suggestions()) {
+        if (gender == '女性') {
+          expect(plan.steps.any((step) => step.skill.id == 'two'), isFalse);
+        }
+        for (final step in plan.steps) {
+          character.levels[step.skill.id] = step.target;
+        }
+        expect(store.stat(character.id, true) - beforeSpirit,
+            closeTo(plan.spirit, 0.000001));
+        expect(store.stat(character.id, false) - beforeStamina,
+            closeTo(plan.stamina, 0.000001));
+        character.levels
+          ..clear()
+          ..addAll(original);
+      }
+    }
+    store.dispose();
+  });
+}

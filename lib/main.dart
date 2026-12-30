@@ -25,6 +25,7 @@ import 'school_icon_specs.dart';
 import 'sync_service.dart';
 import 'theme_settings.dart';
 import 'training_book.dart';
+import 'stat_upgrade_advice.dart';
 import 'update_service.dart';
 
 const navy = Color(0xffffffff);
@@ -2014,6 +2015,23 @@ class SkillStore extends ChangeNotifier {
         .map(levelFor);
     return statRules.collectionBonus(levels, maxSkillRank);
   }
+
+  StatUpgradeOverview upgradeOverview(CharacterData character) =>
+      StatUpgradeOverview([
+        for (final boss in bosses)
+          AdviceBoss(
+            boss.id,
+            bossNameForGender(boss, character.gender),
+            bossStatForGender(boss, character.gender, true),
+            bossStatForGender(boss, character.gender, false),
+            [
+              for (final skill in boss.skills)
+                if (skillAppliesToGender(skill, character.gender))
+                  AdviceSkill(skill.id, skillNameForGender(skill, character.gender),
+                      character.levels[skill.id] ?? 0),
+            ],
+          ),
+      ], statRules, maxSkillRank);
 
   int skillLevelForName(String characterId, String name) {
     final matches = <int>[];
@@ -4185,6 +4203,10 @@ class _HomePageState extends State<HomePage> {
                 _equalCardRow(secondRow, constraints.maxWidth)
               ]);
             }),
+            const SizedBox(height: 14),
+            StatUpgradePanel(
+                key: ValueKey(character.id),
+                overview: store.upgradeOverview(character)),
             const SizedBox(height: 2),
           ]
         ]));
@@ -4241,6 +4263,145 @@ class _HomePageState extends State<HomePage> {
             onPressed: () => store.setPage(7),
             icon: const Icon(Icons.settings_outlined, color: muted))
       ]));
+}
+
+class StatUpgradePanel extends StatefulWidget {
+  const StatUpgradePanel({required this.overview, super.key});
+  final StatUpgradeOverview overview;
+
+  @override
+  State<StatUpgradePanel> createState() => _StatUpgradePanelState();
+}
+
+class _StatUpgradePanelState extends State<StatUpgradePanel> {
+  int visibleLimit = 6;
+  final expanded = <String>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final overview = widget.overview;
+    final suggestions = overview.suggestions();
+    final ranks = [for (var r = 11; r <= 13; r++) r];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      CardShell(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('高重技能数量',
+              style: TextStyle(color: ink, fontSize: 15,
+                  fontWeight: FontWeight.w600)),
+          const SizedBox(height: 12),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final rank in ranks) ...[
+              if (rank != ranks.first)
+                Container(width: 1, height: 52, color: line,
+                    margin: const EdgeInsets.symmetric(horizontal: 10)),
+              Expanded(child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('$rank 重',
+                      style: const TextStyle(color: muted, fontSize: 12)),
+                  const SizedBox(height: 4),
+                  Text('${overview.exactCount(rank)} 项',
+                      style: const TextStyle(color: ink, fontSize: 20,
+                          fontWeight: FontWeight.w600)),
+                  if (rank < 13)
+                    Text('及以上 ${overview.atLeastCount(rank)} 项',
+                        style: const TextStyle(color: muted, fontSize: 11)),
+                  if (rank == 13 && overview.maxRank > 13)
+                    Text('及以上 ${overview.atLeastCount(rank)} 项',
+                        style: const TextStyle(color: muted, fontSize: 11)),
+                ],
+              )),
+            ]
+          ]),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      CardShell(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('精耐提升建议',
+              style: TextStyle(color: ink, fontSize: 15,
+                  fontWeight: FontWeight.w600)),
+          const SizedBox(height: 5),
+          const Text('按缺少技能数、需提升重数、预计收益排序。每项独立估算，收益不可直接相加。',
+              style: TextStyle(color: muted, fontSize: 12)),
+          const SizedBox(height: 10),
+          if (suggestions.isEmpty)
+            const Padding(padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('当前没有可计算的精耐提升目标',
+                    style: TextStyle(color: muted, fontSize: 13))),
+          for (final advice in suggestions.take(visibleLimit)) ...[
+            const Divider(height: 1, color: line),
+            _adviceRow(advice),
+          ],
+          if (suggestions.length > visibleLimit)
+            Align(alignment: Alignment.center,
+                child: TextButton(
+                    onPressed: () => setState(() => visibleLimit += 10),
+                    child: Text('显示更多（剩余 ${suggestions.length - visibleLimit} 项）'))),
+          if (suggestions.isNotEmpty)
+            const Text('技能数不等于实际通本数；12 重及以上的材料消耗暂不估算。',
+                style: TextStyle(color: muted, fontSize: 11)),
+        ]),
+      ),
+    ]);
+  }
+
+  Widget _adviceRow(UpgradeAdvice advice) {
+    final key = advice.steps.map((s) => '${s.skill.id}:${s.target}').join('|');
+    final showAll = expanded.contains(key);
+    final steps = showAll ? advice.steps : advice.steps.take(3);
+    final books = advice.trainingBooks;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        for (final goal in advice.goals)
+          Text(goal, style: const TextStyle(color: ink, fontSize: 13,
+              fontWeight: FontWeight.w600)),
+        const SizedBox(height: 5),
+        Wrap(spacing: 12, runSpacing: 4, children: [
+          Text('差 ${advice.steps.length} 项技能 · 共升 ${advice.rankSteps} 重',
+              style: const TextStyle(color: muted, fontSize: 12)),
+          Text('精神 +${formatNumber(advice.spirit)}',
+              style: const TextStyle(color: teal, fontSize: 13,
+                  fontWeight: FontWeight.w600)),
+          Text('耐力 +${formatNumber(advice.stamina)}',
+              style: const TextStyle(color: staminaAccent, fontSize: 13,
+                  fontWeight: FontWeight.w600)),
+        ]),
+        if (books != null) ...[
+          const SizedBox(height: 4),
+          Text('使用通本·详解需 $books 本',
+              style: const TextStyle(color: muted, fontSize: 12)),
+        ],
+        const SizedBox(height: 8),
+        for (final step in steps)
+          Padding(padding: const EdgeInsets.only(bottom: 4),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: Text('${step.boss.name} · ${step.skill.name}',
+                  style: const TextStyle(color: ink, fontSize: 12))),
+              const SizedBox(width: 8),
+              Text('${step.skill.rank} → ${step.target} 重',
+                  style: const TextStyle(color: muted, fontSize: 12)),
+            ])),
+        if (advice.steps.length > 3)
+          TextButton(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero,
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            onPressed: () => setState(() {
+              if (showAll) {
+                expanded.remove(key);
+              } else {
+                expanded.add(key);
+              }
+            }),
+            child: Text(showAll ? '收起技能' : '查看全部 ${advice.steps.length} 项技能',
+                style: const TextStyle(fontSize: 12))),
+      ]),
+    );
+  }
 }
 
 class ExistingSkillsPanel extends StatefulWidget {
