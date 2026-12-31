@@ -175,4 +175,125 @@ void main() {
       full.availableGoalFloors().isEmpty &&
           full.defaultGoalFloor() == freeUpgradeFloor,
       'all presets reached defaults to free upgrade');
+
+  // A single boss makes it possible to check each rank ceiling exactly.
+  final capped = StatUpgradeOverview([
+    const AdviceBoss('cap', '单技能首领', 40, 40, [
+      AdviceSkill('cap-skill', '紫书', 10, tradable: true),
+    ]),
+  ], rules, 13);
+  final base = capped.currentStat(true).ceil();
+  for (final entry in [(100, 11), (901, 12), (1851, 13)]) {
+    final p = capped.planToward(base + entry.$1)!;
+    check(p.reached && p.upgrade.steps.single.target == entry.$2,
+        'only unlock rank ${entry.$2} when necessary for ${entry.$1} gap');
+  }
+
+  final tight = StatUpgradeOverview([
+    const AdviceBoss('expensive', '紫书首领', 56, 56, [
+      AdviceSkill('expensive-skill', '紫书', 10, tradable: true),
+    ], weeklyFloors: []),
+    const AdviceBoss('small', '本周首领', 4, 8, [
+      AdviceSkill('small-skill', '本周书', 10),
+    ], weeklyFloors: [
+      100
+    ]),
+  ], rules, 13);
+  final tightTarget = (
+    spirit: tight.currentStat(true).ceil() + 50,
+    stamina: tight.currentStat(false).ceil() + 100
+  );
+  final tightPlan = tight.targetPlansFor(tightTarget).first;
+  check(
+      tightPlan.reached &&
+          tightPlan.upgrade.steps.single.skill.id == 'small-skill',
+      'tight weekly route beats excessive purple-book upgrade');
+  check(tightPlan.upgrade.steps.single.target == 11,
+      'do not jump to high ranks to close a small gap');
+
+  final smallGapTarget = (
+    spirit: sourceOverview.currentStat(true).ceil() + 500,
+    stamina: sourceOverview.currentStat(false).ceil() + 500
+  );
+  for (final plan in sourceOverview.targetPlansFor(smallGapTarget)) {
+    check(plan.reached && plan.upgrade.steps.every((s) => s.target <= 11),
+        'small goal never unnecessarily uses 12 or 13');
+    final ranks = {
+      for (final step in plan.upgrade.steps) step.skill.id: step.target
+    };
+    for (final step in plan.upgrade.steps) {
+      final stripped = StatUpgradeOverview([
+        for (final boss in sourceOverview.bosses)
+          AdviceBoss(
+              boss.id,
+              boss.name,
+              boss.spirit,
+              boss.stamina,
+              [
+                for (final skill in boss.skills)
+                  AdviceSkill(
+                      skill.id,
+                      skill.name,
+                      (ranks[skill.id] ?? skill.rank) -
+                          (skill.id == step.skill.id ? 1 : 0),
+                      tradable: skill.tradable),
+              ],
+              weeklyFloors: boss.weeklyFloors)
+      ], rules, 13);
+      check(
+          stripped.currentStat(true) < smallGapTarget.spirit ||
+              stripped.currentStat(false) < smallGapTarget.stamina,
+          'no removable rank increment after target is reached');
+    }
+  }
+
+  final cdDone = StatUpgradeOverview([
+    const AdviceBoss(
+        'p',
+        '紫书首领',
+        40,
+        40,
+        [
+          AdviceSkill('p1', '紫书', 10, tradable: true),
+        ],
+        weeklyFloors: [91],
+        weeklyCdCompleted: true),
+    const AdviceBoss(
+        'w',
+        '上班首领',
+        40,
+        40,
+        [
+          AdviceSkill('w1', '非交易', 10),
+        ],
+        weeklyFloors: [92],
+        weeklyCdCompleted: true),
+    const AdviceBoss(
+        'u',
+        '未知首领',
+        40,
+        40,
+        [
+          AdviceSkill('u1', '未知', 10),
+        ],
+        weeklyCdCompleted: true),
+  ], rules, 13);
+  final cdSuggestions = cdDone.suggestions();
+  check(
+      cdDone.weeklyCdCompleted &&
+          cdDone.bosses.every((b) => !b.onDuty) &&
+          cdSuggestions.every((a) => a.weeklyCount == 0),
+      'completed CD removes weekly availability');
+  check(
+      cdSuggestions.first.sourceTier == 0 &&
+          cdSuggestions
+              .where((a) => a.tradableCount == 0)
+              .every((a) => a.sourceTier == 2),
+      'completed CD demotes all nontradable sources including unknown schedule');
+  check(
+      cdDone
+          .planToward(cdDone.currentStat(true).ceil() + 500)!
+          .label
+          .contains('CD 已完成'),
+      'completed CD plan never claims weekly boss priority');
 }

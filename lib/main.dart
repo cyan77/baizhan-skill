@@ -2247,6 +2247,7 @@ class SkillStore extends ChangeNotifier {
                       tradable: skill.tradable || purpleSkills.contains(skill.name)),
             ],
             weeklyFloors: weeklyBossSchedule?.floorsFor(boss.name),
+            weeklyCdCompleted: character.weeklyCompleted,
           ),
       ], statRules, maxSkillRank);
 
@@ -4471,6 +4472,7 @@ class _HomePageState extends State<HomePage> {
                   onCustomTargetChanged: (target) =>
                       store.setCustomUpgradeTarget(character, target),
                   weeklySchedule: store.weeklyBossSchedule,
+                  weeklyCdCompleted: character.weeklyCompleted,
                   weeklyBusy: store.weeklyBossesBusy,
                   weeklyError: store.weeklyBossesError,
                   weeklyNextRefreshAt: store.weeklyBossNextRefreshAt,
@@ -4611,7 +4613,8 @@ class _CustomStatTargetDialogState extends State<_CustomStatTargetDialog> {
 class StatUpgradePanel extends StatefulWidget {
   const StatUpgradePanel({required this.overview, required this.targetFloor,
       required this.onTargetChanged, this.customTarget,
-      required this.onCustomTargetChanged, this.weeklySchedule, this.weeklyBusy = false,
+      required this.onCustomTargetChanged, this.weeklySchedule,
+      this.weeklyCdCompleted = false, this.weeklyBusy = false,
       this.weeklyError, this.weeklyNextRefreshAt, this.onRefreshWeekly, super.key});
   final StatUpgradeOverview overview;
   final int targetFloor;
@@ -4619,6 +4622,7 @@ class StatUpgradePanel extends StatefulWidget {
   final StatTarget? customTarget;
   final ValueChanged<StatTarget> onCustomTargetChanged;
   final WeeklyBossSchedule? weeklySchedule;
+  final bool weeklyCdCompleted;
   final bool weeklyBusy;
   final String? weeklyError;
   final DateTime? weeklyNextRefreshAt;
@@ -4670,6 +4674,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
 
   String _weeklyStatus() {
     if (widget.weeklyBusy) return '正在更新本周首领…';
+    if (widget.weeklyCdCompleted) return '本周 CD 已完成 · 非交易技能仅作后续提升参考';
     final schedule = widget.weeklySchedule;
     if (schedule != null) {
       return '本周挑战路线 · ${schedule.week} 起'
@@ -4782,7 +4787,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
       else if (target != null) ...[
         const Text('达标方案',
             style: TextStyle(color: ink, fontSize: 13, fontWeight: FontWeight.w600)),
-        const Text('按当前技能推算；紫书／本周首领优先与少升重备选均为估算方案，并非全局最优。',
+        const Text('按目标缺口推算，优先低重达标并减少富余；紫书／本周首领优先与备选方案均为估算。',
             style: TextStyle(color: muted, fontSize: 11)),
         const SizedBox(height: 6),
         if (_plans.isEmpty)
@@ -4797,8 +4802,10 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
       const Text('单项提升建议',
           style: TextStyle(color: ink, fontSize: 13, fontWeight: FontWeight.w600)),
       const SizedBox(height: 4),
-      const Text('可交易紫书优先，其次本周上班，再按缺少技能、升重数排序。单项收益不可直接相加。',
-          style: TextStyle(color: muted, fontSize: 11)),
+      Text(widget.weeklyCdCompleted
+              ? '可交易紫书优先；本周 CD 已完成，非交易技能仅作后续提升参考。'
+              : '可交易紫书优先，其次本周上班，再按缺少技能、升重数排序。单项收益不可直接相加。',
+          style: const TextStyle(color: muted, fontSize: 11)),
       const SizedBox(height: 6),
       if (suggestions.isEmpty)
         const Padding(padding: EdgeInsets.symmetric(vertical: 10),
@@ -4853,7 +4860,10 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
         if (advice.weeklyCount > 0)
           Text('本周上班非交易 ${advice.weeklyCount} 项',
               style: const TextStyle(color: teal, fontSize: 11)),
-        if (targetPlan != null && advice.steps.length > advice.tradableCount + advice.weeklyCount)
+        if (widget.weeklyCdCompleted && advice.steps.length > advice.tradableCount)
+          Text('后续非交易 ${advice.steps.length - advice.tradableCount} 项',
+              style: const TextStyle(color: muted, fontSize: 11))
+        else if (targetPlan != null && advice.steps.length > advice.tradableCount + advice.weeklyCount)
           Text('其余 ${advice.steps.length - advice.tradableCount - advice.weeklyCount} 项',
               style: const TextStyle(color: muted, fontSize: 11)),
       ]),
@@ -4891,6 +4901,8 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
                   if (step.boss.onDuty)
                     TextSpan(text: ' · 本周 ${step.boss.weeklyFloors!.join('、')} 层',
                         style: const TextStyle(color: teal, fontSize: 11))
+                  else if (step.boss.weeklyCdCompleted && !step.skill.tradable)
+                    const TextSpan(text: ' · 本周 CD 已完成', style: TextStyle(color: muted, fontSize: 11))
                   else if (step.boss.weeklyFloors != null && !step.skill.tradable)
                     const TextSpan(text: ' · 非本周', style: TextStyle(color: muted, fontSize: 11)),
                 ],

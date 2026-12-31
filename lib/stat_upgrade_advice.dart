@@ -12,11 +12,12 @@ class AdviceSkill {
 
 class AdviceBoss {
   const AdviceBoss(this.id, this.name, this.spirit, this.stamina, this.skills,
-      {this.weeklyFloors});
+      {this.weeklyFloors, this.weeklyCdCompleted = false});
 
   /// Null = map unavailable; empty = not seen on the current challenge route.
   final List<int>? weeklyFloors;
-  bool get onDuty => weeklyFloors?.isNotEmpty == true;
+  final bool weeklyCdCompleted;
+  bool get onDuty => !weeklyCdCompleted && weeklyFloors?.isNotEmpty == true;
   final String id;
   final String name;
   final double spirit, stamina;
@@ -28,8 +29,11 @@ class AdviceStep {
   final AdviceBoss boss;
   final AdviceSkill skill;
   final int target;
-  int get sourceTier =>
-      skill.tradable ? 0 : (boss.weeklyFloors == null || boss.onDuty ? 1 : 2);
+  int get sourceTier => skill.tradable
+      ? 0
+      : (boss.weeklyCdCompleted
+          ? 2
+          : (boss.weeklyFloors == null || boss.onDuty ? 1 : 2));
 }
 
 class UpgradeAdvice {
@@ -84,6 +88,7 @@ class StatUpgradeOverview {
   final List<AdviceBoss> bosses;
   final BossStatRules rules;
   final int maxRank;
+  bool get weeklyCdCompleted => bosses.any((boss) => boss.weeklyCdCompleted);
 
   late final _skills = [
     for (final boss in bosses)
@@ -151,7 +156,9 @@ class StatUpgradeOverview {
       _suggestionCache.putIfAbsent(
           preferSources, () => _buildSuggestions(preferSources));
 
-  List<UpgradeAdvice> _buildSuggestions(bool preferSources) {
+  List<UpgradeAdvice> _buildSuggestions(bool preferSources,
+      {int? rankLimit, bool allBossRanks = false}) {
+    final limit = rankLimit ?? maxRank;
     final plans = <String, UpgradeAdvice>{};
     void add(String goal, List<AdviceStep> steps) {
       if (steps.isEmpty) return;
@@ -175,9 +182,9 @@ class StatUpgradeOverview {
       // Show the next immediate milestone, plus the requested high ranks.
       for (final target in {
         current + 1,
-        for (var r = 11; r <= maxRank; r++) r
+        for (var r = allBossRanks ? current + 1 : 11; r <= limit; r++) r
       }) {
-        if (target <= current || target > maxRank) continue;
+        if (target <= current || target > limit) continue;
         add('${boss.name} · 全技能达到 $target 重', [
           for (final s in boss.skills)
             if (s.rank < target) AdviceStep(boss, s, target)
@@ -185,7 +192,7 @@ class StatUpgradeOverview {
       }
     }
 
-    for (var target = 1; target <= maxRank; target++) {
+    for (var target = 1; target <= limit; target++) {
       final count = atLeastCount(target);
       final missingByBoss = {
         for (final boss in bosses)
@@ -251,26 +258,64 @@ class StatUpgradeOverview {
       });
   }
 
-  /// Greedy comparison of independently achievable milestones. Always
-  /// re-evaluate merged changes, so overlapping rank and collection rewards
-  /// are never double-counted. It is a heuristic, not an exhaustive optimum.
+  final _targetCandidates = <(bool, int), List<UpgradeAdvice>>{};
+
+  /// Prefer upgrades within the known training-book range. A higher rank
+  /// becomes eligible only when the entire lower-rank range cannot meet
+  /// both attribute targets, even if some skills are already higher.
+  int _targetRankLimit(
+      int target, int staminaTarget, double spirit, double stamina) {
+    for (var limit = math.min(trainingBookTargetRank, maxRank);
+        limit < maxRank;
+        limit++) {
+      final available = _gain([
+        for (final entry in _skills)
+          if (entry.skill.rank < limit)
+            AdviceStep(entry.boss, entry.skill, limit),
+      ]);
+      if (spirit + available.spirit >= target &&
+          stamina + available.stamina >= staminaTarget) {
+        return limit;
+      }
+    }
+    return maxRank;
+  }
+
+  /// Target-aware greedy search followed by exact marginal pruning.
+  /// Obtainable books remain preferred, but not at the cost of vastly more
+  /// unnecessary upgrades. The result is a heuristic, not a global optimum.
   TargetUpgradePlan? planToward(int target,
       {int? staminaTarget, bool preferSources = true}) {
     final staminaGoal = staminaTarget ?? target;
     final spirit = currentStat(true), stamina = currentStat(false);
     if (spirit >= target && stamina >= staminaGoal) return null;
-    final candidates = suggestions(preferSources: preferSources);
+    final limit = _targetRankLimit(target, staminaGoal, spirit, stamina);
+    final candidates = _targetCandidates.putIfAbsent(
+        (preferSources, limit),
+        () => _buildSuggestions(preferSources,
+            rankLimit: limit, allBossRanks: true));
     final chosen = <String, AdviceStep>{};
     var gain = (spirit: 0.0, stamina: 0.0);
-    while (
-        spirit + gain.spirit < target || stamina + gain.stamina < staminaGoal) {
+    bool reaches(({double spirit, double stamina}) increase) =>
+        spirit + increase.spirit >= target &&
+        stamina + increase.stamina >= staminaGoal;
+
+    // Count only excess introduced by the plan, not attributes the
+    // character already had above the chosen target.
+    final initialSpiritGap = math.max(0.0, target - spirit);
+    final initialStaminaGap = math.max(0.0, staminaGoal - stamina);
+    double excess(({double spirit, double stamina}) increase) =>
+        math.max(0.0, increase.spirit - initialSpiritGap) +
+        math.max(0.0, increase.stamina - initialStaminaGap);
+
+    while (!reaches(gain)) {
       final spiritGap = math.max(0.0, target - spirit - gain.spirit);
       final staminaGap = math.max(0.0, staminaGoal - stamina - gain.stamina);
       List<AdviceStep>? best;
       ({double spirit, double stamina})? bestGain;
-      int bestTier = 3;
-      var bestCost = double.infinity;
+      var bestEffort = double.infinity;
       var bestScore = -1.0;
+      var bestExcess = double.infinity;
       var bestReaches = false;
       for (final candidate in candidates) {
         final additions = candidate.steps
@@ -278,9 +323,6 @@ class StatUpgradeOverview {
                 (s) => s.target > (chosen[s.skill.id]?.target ?? s.skill.rank))
             .toList();
         if (additions.isEmpty) continue;
-        final tier =
-            additions.fold<int>(0, (x, s) => math.max(x, s.sourceTier));
-        if (preferSources && tier > bestTier) continue;
         final merged = <String, AdviceStep>{
           ...chosen,
           for (final s in additions) s.skill.id: s
@@ -290,33 +332,47 @@ class StatUpgradeOverview {
                 spiritGap, math.max(0.0, newGain.spirit - gain.spirit)) +
             math.min(staminaGap, math.max(0.0, newGain.stamina - gain.stamina));
         if (useful <= 0) continue;
-        final cost = additions
-            .fold<int>(
-                0,
-                (sum, s) =>
-                    sum +
-                    s.target -
-                    (chosen[s.skill.id]?.target ?? s.skill.rank))
-            .toDouble();
-        final reaches = spirit + newGain.spirit >= target &&
-            stamina + newGain.stamina >= staminaGoal;
-        final score = useful / cost;
+        // A modest source-dependent cost preserves the purple/week/on-duty
+        // preference between comparable routes, without preferring a large
+        // collection milestone over a much smaller direct solution.
+        final effort = additions.fold<double>(0, (sum, s) {
+          final from = chosen[s.skill.id]?.target ?? s.skill.rank;
+          final sourceWeight =
+              preferSources ? [1.0, 1.25, 1.65][s.sourceTier] : 1.0;
+          // 12/13 rank increments have unknown material costs. Penalize
+          // them as higher-rank choices, without claiming book quantities.
+          var rankEffort = 0.0;
+          for (var r = from + 1; r <= s.target; r++) {
+            rankEffort += r <= trainingBookTargetRank
+                ? 1.0
+                : 1.0 + (r - trainingBookTargetRank);
+          }
+          return sum + rankEffort * sourceWeight;
+        });
+        final completes = reaches(newGain);
+        final overflow = excess(newGain);
+        final score = useful / effort;
+        // When closing the remaining gap, explicitly charge for excess
+        // relative to that gap. This lets a much tighter weekly-boss route
+        // beat a disproportionately large purple-book milestone.
+        final finishingEffort =
+            effort + overflow / math.max(1.0, spiritGap + staminaGap);
         final better = best == null ||
-            (preferSources && tier < bestTier) ||
-            ((!preferSources || tier == bestTier) &&
-                ((reaches && !bestReaches) ||
-                    (reaches == bestReaches &&
-                        (reaches ? cost < bestCost : score > bestScore)) ||
-                    (reaches == bestReaches &&
-                        cost == bestCost &&
-                        score > bestScore)));
+            (completes && !bestReaches) ||
+            (completes == bestReaches &&
+                (completes
+                    ? (finishingEffort < bestEffort ||
+                        (finishingEffort == bestEffort &&
+                            overflow < bestExcess))
+                    : (score > bestScore ||
+                        (score == bestScore && overflow < bestExcess))));
         if (!better) continue;
         best = additions;
         bestGain = newGain;
-        bestTier = tier;
-        bestCost = cost;
+        bestEffort = finishingEffort;
         bestScore = score;
-        bestReaches = reaches;
+        bestExcess = overflow;
+        bestReaches = completes;
       }
       if (best == null || bestGain == null) break;
       for (final step in best) {
@@ -325,6 +381,36 @@ class StatUpgradeOverview {
       gain = bestGain;
     }
     if (chosen.isEmpty) return null;
+
+    // Once the goal is reached, reduce the highest and least obtainable
+    // rank increments wherever removing them still reaches both attributes.
+    // Recalculate collection and boss rewards for every attempted reduction.
+    if (reaches(gain)) {
+      var changed = true;
+      while (changed) {
+        changed = false;
+        final removable = chosen.values.toList()
+          ..sort((a, b) {
+            final rank = b.target.compareTo(a.target);
+            return rank != 0 ? rank : b.sourceTier.compareTo(a.sourceTier);
+          });
+        for (final step in removable) {
+          final lowered = step.target - 1;
+          if (lowered <= step.skill.rank) {
+            chosen.remove(step.skill.id);
+          } else {
+            chosen[step.skill.id] = AdviceStep(step.boss, step.skill, lowered);
+          }
+          final reduced = _gain(chosen.values.toList());
+          if (reaches(reduced)) {
+            gain = reduced;
+            changed = true;
+          } else {
+            chosen[step.skill.id] = step;
+          }
+        }
+      }
+    }
     final steps = chosen.values.toList()
       ..sort((a, b) {
         var comparison = a.sourceTier.compareTo(b.sourceTier);
@@ -335,7 +421,9 @@ class StatUpgradeOverview {
             ? comparison
             : a.skill.name.compareTo(b.skill.name);
       });
-    final label = preferSources ? '紫书／本周首领优先' : '少升重备选';
+    final label = preferSources
+        ? (weeklyCdCompleted ? '紫书优先（本周 CD 已完成）' : '紫书／本周首领优先')
+        : '少升重备选';
     return TargetUpgradePlan(
         label,
         UpgradeAdvice([label], steps, gain.spirit, gain.stamina),

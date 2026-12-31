@@ -112,4 +112,42 @@ void main() {
     expect(store.upgradeTargetFloor(other, overview(0)), 110);
     store.dispose();
   });
+
+  test('character CD is applied to the recommendation snapshot', () {
+    final store = SkillStore();
+    store.bosses
+        .add(Boss(id: 'boss', name: '测试首领', spirit: 40, stamina: 40, skills: [
+      Skill(id: 'owned', name: '普通技能'),
+      Skill(id: 'trade', name: '紫书', tradable: true),
+    ]));
+    final character = CharacterData(
+        id: 'cd',
+        name: '测试角色',
+        gender: '女性',
+        school: '万花',
+        mind: '花间游',
+        position: '输出',
+        levels: {'owned': 10, 'trade': 10});
+    store.characters.add(character);
+    final initial = store.upgradeOverview(character);
+    expect(initial.weeklyCdCompleted, isFalse);
+    expect(
+        AdviceStep(initial.bosses.first, initial.bosses.first.skills.first, 11)
+            .sourceTier,
+        1);
+    character.weeklyCompletedWeek = currentWeekKey();
+    final completed = store.upgradeOverview(character);
+    expect(completed.weeklyCdCompleted, isTrue);
+    expect(
+        AdviceStep(
+                completed.bosses.first, completed.bosses.first.skills.first, 11)
+            .sourceTier,
+        2);
+    expect(
+        AdviceStep(
+                completed.bosses.first, completed.bosses.first.skills.last, 11)
+            .sourceTier,
+        0);
+    store.dispose();
+  });
 }
