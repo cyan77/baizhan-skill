@@ -2622,6 +2622,7 @@ class SkillStore extends ChangeNotifier {
       required String mind,
       required String position,
       int swapPoints = 0,
+      int? trainingBookStock,
       bool weeklyCompleted = false,
       int initialSkillLevel = 1,
       Map<String, int> skillLevelsByName = const {}}) {
@@ -2633,6 +2634,8 @@ class SkillStore extends ChangeNotifier {
         mind: normalizeMind(mind),
         position: normalizePosition(position),
         swapPoints: swapPoints.clamp(0, 1 << 31),
+        trainingBookStock: trainingBookStock != null && trainingBookStock >= 0
+            ? trainingBookStock : null,
         weeklyCompletedWeek: weeklyCompleted ? currentWeekKey() : '',
         levels: {});
     for (final boss in bosses)
@@ -2693,6 +2696,8 @@ class SkillStore extends ChangeNotifier {
       required String mind,
       required String position,
       required int swapPoints,
+      int? trainingBookStock,
+      bool clearTrainingBookStock = false,
       required bool weeklyCompleted,
       Map<String, int> skillLevelsByName = const {}}) {
     character.name = name.trim();
@@ -2701,6 +2706,11 @@ class SkillStore extends ChangeNotifier {
     character.mind = normalizeMind(mind);
     character.position = normalizePosition(position);
     character.swapPoints = swapPoints.clamp(0, 1 << 31);
+    if (clearTrainingBookStock) {
+      character.trainingBookStock = null;
+    } else if (trainingBookStock != null && trainingBookStock >= 0) {
+      character.trainingBookStock = trainingBookStock;
+    }
     character.weeklyCompletedWeek = weeklyCompleted ? currentWeekKey() : '';
     for (final boss in bosses) {
       for (final skill in boss.skills) {
@@ -4757,7 +4767,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
 
   String _weeklyStatus() {
     if (widget.weeklyBusy) return '正在更新本周首领…';
-    if (widget.weeklyCdCompleted) return '本周 CD 已完成 · 非交易技能仅作后续提升参考';
+    if (widget.weeklyCdCompleted) return '本周 CD 已完成 · 蓝书仅可使用现有通本';
     final schedule = widget.weeklySchedule;
     if (schedule != null) {
       return '本周挑战路线 · ${schedule.week} 起'
@@ -4883,7 +4893,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
         const Text('按目标缺口推算，优先低重达标并减少富余；紫书／本周首领优先与备选方案均为估算。',
             style: TextStyle(color: muted, fontSize: 11)),
         if (widget.trainingBookStock != null)
-          const Text('库存内方案与完整达标方案相互独立；通本最高升至 11 重。',
+          const Text('优先库存内提升，再考虑可交易紫书及本周未完成 CD 的首领；通本最高升至 11 重。',
               style: TextStyle(color: muted, fontSize: 11)),
         if (widget.trainingBookStock != null &&
             !_plans.any((p) => p.label == '现有通本提升'))
@@ -4891,7 +4901,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
               style: TextStyle(color: muted, fontSize: 11)),
         const SizedBox(height: 6),
         if (_plans.isEmpty)
-          const Text('当前规则下暂无可计算的达标方案', style: TextStyle(color: muted, fontSize: 12)),
+          const Text('当前可获取的书和通本不足，暂无可执行的提升方案', style: TextStyle(color: muted, fontSize: 12)),
         for (final plan in _plans) ...[
           const Divider(height: 1, color: line),
           _adviceRow(plan.upgrade, targetPlan: plan),
@@ -4913,8 +4923,8 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
       const SizedBox(height: 4),
       Text((widget.trainingBookStock == null ? '' : '库存可完成的建议优先；') +
               (widget.weeklyCdCompleted
-              ? '可交易紫书优先；本周 CD 已完成，非交易技能仅作后续提升参考。'
-              : '可交易紫书优先，其次本周上班，再按缺少技能、升重数排序。单项收益不可直接相加。'),
+              ? '可交易紫书优先；本周 CD 已完成，蓝书仅在现有通本足够时推荐。'
+              : '可交易紫书优先，其次本周上班；未确认排班不计为本周上班。优先计入 3／10／20 项收集奖励；单项收益不可直接相加。'),
           style: const TextStyle(color: muted, fontSize: 11)),
       const SizedBox(height: 6),
       if (suggestions.isEmpty)
@@ -4950,6 +4960,11 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
     final stock = widget.trainingBookStock;
     final knownBooks = advice.knownTrainingBooks;
     final shortage = stock == null ? 0 : math.max(0, knownBooks - stock);
+    final requiredStock = advice.requiredStockBooks;
+    final unknownSources = advice.steps.where((s) => !s.skill.tradable &&
+        !s.requiresOwnedBooks && !s.boss.onDuty).length;
+    final milestones = advice.collectionMilestones;
+    final shownMilestones = showAll ? milestones : milestones.take(4).toList();
     final gains = Wrap(spacing: 14, runSpacing: 3, children: [
       Text('精神 +${formatNumber(advice.spirit)}',
           style: const TextStyle(color: teal, fontSize: 13,
@@ -4968,10 +4983,21 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
           style: const TextStyle(color: muted, fontSize: 12)),
       if (stock != null)
         Text(advice.requiresOtherMaterials
-            ? (shortage > 0 ? '已知通本还差 $shortage 本 · 其他材料另计' : '其他材料另计，通本不能完成全部升级')
-            : shortage > 0 ? '库存还差 $shortage 本' : '库存可完成 · 剩余 ${formatNumber(stock - knownBooks)} 本',
+            ? (shortage > 0 ? '若全用通本还差 $shortage 本 · 其他材料另计' : '其他材料另计，通本不能完成全部升级')
+            : shortage > 0 ? '若全用通本还差 $shortage 本' : '库存可完成 · 剩余 ${formatNumber(stock - knownBooks)} 本',
             style: TextStyle(color: advice.requiresOtherMaterials || shortage > 0 ? muted : teal,
                 fontSize: 11, fontWeight: FontWeight.w500)),
+      if (requiredStock != null && requiredStock > 0)
+        Text('必须使用现有通本 $requiredStock 本（无法通过本周蓝书获取）',
+            style: const TextStyle(color: teal, fontSize: 11)),
+      if (advice.collectionBonus > 0)
+        Text('收集额外精耐各 +${formatNumber(advice.collectionBonus)}（已计入总收益）',
+            style: const TextStyle(color: teal, fontSize: 12, fontWeight: FontWeight.w500)),
+      if (shownMilestones.isNotEmpty)
+        Text(shownMilestones.map((m) =>
+            '${m.rank} 重及以上 ${m.before}→${m.count} 项 +${formatNumber(m.bonus)}').join('；') +
+            (shownMilestones.length < milestones.length ? '；另有 ${milestones.length - shownMilestones.length} 项奖励' : ''),
+            style: const TextStyle(color: muted, fontSize: 11)),
       Wrap(spacing: 10, runSpacing: 3, children: [
         if (advice.tradableCount > 0)
           Text('可交易紫书 ${advice.tradableCount} 项',
@@ -4979,16 +5005,16 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
         if (advice.weeklyCount > 0)
           Text('本周上班非交易 ${advice.weeklyCount} 项',
               style: const TextStyle(color: teal, fontSize: 11)),
-        if (widget.weeklyCdCompleted && advice.steps.length > advice.tradableCount)
-          Text('${stock != null && advice.fitsTrainingBooks(stock) ? '通本可升非交易' : '后续非交易'} ${advice.steps.length - advice.tradableCount} 项',
-              style: const TextStyle(color: muted, fontSize: 11))
-        else if (targetPlan != null && advice.steps.length > advice.tradableCount + advice.weeklyCount)
-          Text('其余 ${advice.steps.length - advice.tradableCount - advice.weeklyCount} 项',
+        if (advice.stockOnlyCount > 0)
+          Text('库存通本升蓝书 ${advice.stockOnlyCount} 项',
+              style: const TextStyle(color: muted, fontSize: 11)),
+        if (unknownSources > 0)
+          Text('排班未确认 ${unknownSources} 项',
               style: const TextStyle(color: muted, fontSize: 11)),
       ]),
       if (targetPlan != null)
         Text('预计精神 ${formatNumber(targetPlan.resultingSpirit)} · 耐力 ${formatNumber(targetPlan.resultingStamina)}'
-            ' · ${targetPlan.reached ? '双项达标' : '仍未达标'}',
+            ' · ${targetPlan.reached ? (unknownSources > 0 && (stock == null || !advice.fitsTrainingBooks(stock)) ? '预计达标（待确认排班）' : '双项达标') : '仍未达标'}',
             style: TextStyle(color: targetPlan.reached ? teal : muted, fontSize: 12,
                 fontWeight: FontWeight.w500)),
       if (targetPlan != null && !targetPlan.reached)
@@ -5021,13 +5047,14 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
                       fontWeight: step.skill.tradable ? FontWeight.w600 : FontWeight.w400)),
                   if (step.skill.tradable)
                     const TextSpan(text: ' · 可交易', style: TextStyle(color: purple, fontSize: 11)),
-                  if (step.boss.onDuty)
+                  if (step.requiresOwnedBooks)
+                    TextSpan(text: ' · 库存通本 ${step.trainingBooks} 本',
+                        style: const TextStyle(color: teal, fontSize: 11))
+                  else if (step.boss.onDuty && !step.skill.tradable)
                     TextSpan(text: ' · 本周 ${step.boss.weeklyFloors!.join('、')} 层',
                         style: const TextStyle(color: teal, fontSize: 11))
-                  else if (step.boss.weeklyCdCompleted && !step.skill.tradable)
-                    const TextSpan(text: ' · 本周 CD 已完成', style: TextStyle(color: muted, fontSize: 11))
-                  else if (step.boss.weeklyFloors != null && !step.skill.tradable)
-                    const TextSpan(text: ' · 非本周', style: TextStyle(color: muted, fontSize: 11)),
+                  else if (!step.skill.tradable && step.boss.weeklyFloors == null)
+                    const TextSpan(text: ' · 排班未确认', style: TextStyle(color: muted, fontSize: 11)),
                 ],
               ))),
               const SizedBox(width: 8),
@@ -5035,7 +5062,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
                   '${stock != null && step.trainingBooks != null ? ' · ${step.trainingBooks} 本' : ''}',
                   style: const TextStyle(color: muted, fontSize: 12)),
             ])),
-        if (advice.steps.length > 3)
+        if (advice.steps.length > 3 || milestones.length > 4)
           TextButton(
             style: TextButton.styleFrom(padding: EdgeInsets.zero,
                 minimumSize: const Size(0, 28),
@@ -5047,7 +5074,7 @@ class _StatUpgradePanelState extends State<StatUpgradePanel> {
                 expanded.add(key);
               }
             }),
-            child: Text(showAll ? '收起技能' : '查看全部 ${advice.steps.length} 项技能',
+            child: Text(showAll ? '收起详情' : '查看全部 ${advice.steps.length} 项技能及奖励',
                 style: const TextStyle(fontSize: 12))),
       ]),
     );
@@ -9685,6 +9712,9 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
   final name = TextEditingController(text: character?.name ?? '');
   final swapPoints =
       TextEditingController(text: '${character?.swapPoints ?? 0}');
+  final trainingBookStock = TextEditingController(
+      text: character?.trainingBookStock?.toString() ?? '');
+  String? trainingBookStockError;
   var gender = character?.gender ?? '女性';
   var school = normalizeSchool(character?.school ?? '未设置');
   var mind = normalizeMind(character?.mind ?? '未设置');
@@ -9799,6 +9829,26 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                             () => swapPointsError = null),
                                         decoration: InputDecoration(
                                             errorText: swapPointsError))
+                                  ])),
+                          SizedBox(
+                              width: 215,
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Text('现有通本（本）', style: formLabelStyle),
+                                    const SizedBox(height: 5),
+                                    TextField(
+                                        controller: trainingBookStock,
+                                        keyboardType: TextInputType.number,
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter.digitsOnly
+                                        ],
+                                        onChanged: (_) => setState(
+                                            () => trainingBookStockError = null),
+                                        decoration: InputDecoration(
+                                            hintText: '留空不限制',
+                                            errorText: trainingBookStockError))
                                   ])),
                           SizedBox(
                               width: 215,
@@ -10040,6 +10090,13 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                       () => swapPointsError = '请输入大于等于 0 的整数');
                                   return;
                                 }
+                                final stockText = trainingBookStock.text.trim();
+                                final parsedStock = int.tryParse(stockText);
+                                if (stockText.isNotEmpty &&
+                                    (parsedStock == null || parsedStock < 0)) {
+                                  setState(() => trainingBookStockError = '请输入大于等于 0 的整数');
+                                  return;
+                                }
                                 if (character == null) {
                                   store.addCharacter(
                                       name: name.text,
@@ -10048,6 +10105,7 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                       mind: mind,
                                       position: position,
                                       swapPoints: parsedSwapPoints,
+                                      trainingBookStock: parsedStock,
                                       weeklyCompleted: weeklyCompleted,
                                       initialSkillLevel: initialSkillLevel,
                                       skillLevelsByName: importedLevels);
@@ -10059,6 +10117,8 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                       mind: mind,
                                       position: position,
                                       swapPoints: parsedSwapPoints,
+                                      trainingBookStock: parsedStock,
+                                      clearTrainingBookStock: stockText.isEmpty,
                                       weeklyCompleted: weeklyCompleted,
                                       skillLevelsByName: importedLevels);
                                 }
@@ -10069,6 +10129,7 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                   ])));
   name.dispose();
   swapPoints.dispose();
+  trainingBookStock.dispose();
 }
 
 Future<CharacterExcelData?> pickCharacterExcelData(int maxSkillRank) async {

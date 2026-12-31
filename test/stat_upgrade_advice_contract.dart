@@ -47,18 +47,30 @@ void main() {
       collection.spirit == 2160 + 540 + 900 &&
           collection.stamina == 2160 + 1260 + 900,
       'collection includes concurrent boss rewards');
+  check(
+      collection.collectionBonus == 2160 &&
+          collection.collectionMilestones.any((m) =>
+              m.rank == 11 &&
+              m.count == 20 &&
+              m.before == 17 &&
+              m.bonus == 2160),
+      'explicit collection bonus is already included in total');
+
   final highPlan =
       plans.firstWhere((p) => p.goals.any((g) => g.startsWith('3 项 12 重')));
   check(highPlan.trainingBooks == null,
       'unknown high-rank book costs not estimated');
   for (var i = 1; i < plans.length; i++) {
     final a = plans[i - 1], b = plans[i];
-    if (a.steps.length > b.steps.length ||
-        (a.steps.length == b.steps.length && a.rankSteps > b.rankSteps)) {
+    if ((!a.nearCollection && b.nearCollection) ||
+        (a.nearCollection == b.nearCollection &&
+            (a.steps.length > b.steps.length ||
+                (a.steps.length == b.steps.length &&
+                    a.rankSteps > b.rankSteps)))) {
       throw StateError('unsorted recommendations');
     }
   }
-  check(true, 'sorted by missing skills then rank increments');
+  check(true, 'near collection first, then missing skills and rank increments');
   check(
       StatUpgradeOverview([
         const AdviceBoss('full', '满重', 24, 56, [AdviceSkill('s', '技能', 13)])
@@ -84,8 +96,8 @@ void main() {
   check(
       sourcePlans.first.sourceTier == 0 &&
           sourcePlans.any((p) => p.sourceTier == 1) &&
-          sourcePlans.last.sourceTier == 2,
-      'tradable then weekly then off-duty');
+          sourcePlans.every((p) => p.steps.every((s) => !s.requiresOwnedBooks)),
+      'tradable then weekly; unavailable blue books excluded without stock');
   for (var i = 1; i < sourcePlans.length; i++) {
     check(sourcePlans[i - 1].sourceTier <= sourcePlans[i].sourceTier,
         'source tier order $i');
@@ -286,10 +298,8 @@ void main() {
       'completed CD removes weekly availability');
   check(
       cdSuggestions.first.sourceTier == 0 &&
-          cdSuggestions
-              .where((a) => a.tradableCount == 0)
-              .every((a) => a.sourceTier == 2),
-      'completed CD demotes all nontradable sources including unknown schedule');
+          cdSuggestions.every((a) => a.steps.every((s) => s.skill.tradable)),
+      'completed CD excludes blue books including unknown schedule');
   check(
       cdDone
           .planToward(cdDone.currentStat(true).ceil() + 500)!
@@ -358,4 +368,73 @@ void main() {
           mixed.requiresOtherMaterials &&
           !mixed.fitsTrainingBooks(100),
       'mixed higher ranks require other materials');
+  final cdTarget = (
+    spirit: cdDone.currentStat(true).ceil() + 4500,
+    stamina: cdDone.currentStat(false).ceil() + 4500,
+  );
+  for (final stock in [0, 4, 5, 10]) {
+    final plans = cdDone.targetPlansFor(cdTarget, availableBooks: stock);
+    check(
+        plans.isNotEmpty &&
+            plans.every((p) =>
+                p.upgrade.feasibleWithSources(stock) &&
+                p.upgrade.weeklyCount == 0 &&
+                p.upgrade.steps
+                    .where((s) => !s.skill.tradable)
+                    .every((s) => s.target <= 11)),
+        'CD finished: no inaccessible blue or overdraft at stock $stock');
+    if (stock < 5) {
+      check(plans.every((p) => p.upgrade.steps.every((s) => s.skill.tradable)),
+          'CD finished: insufficient stock only recommends purple');
+    }
+  }
+  final blockedMilestones = StatUpgradeOverview([
+    AdviceBoss('existing', '已学习', 0, 0,
+        [for (var i = 0; i < 19; i++) AdviceSkill('existing$i', '技能$i', 11)],
+        weeklyCdCompleted: true),
+    const AdviceBoss(
+        'blocked', '无 CD', 40, 40, [AdviceSkill('blocked-skill', '蓝书', 10)],
+        weeklyCdCompleted: true, weeklyFloors: [100]),
+    const AdviceBoss('buy', '可购买', 0, 0,
+        [AdviceSkill('buy-skill', '紫书', 10, tradable: true)],
+        weeklyCdCompleted: true),
+  ], rules, 13);
+  final milestonePlans = blockedMilestones.suggestions(availableBooks: 0);
+  final reachableMilestone = milestonePlans.firstWhere(
+      (a) => a.collectionMilestones.any((m) => m.rank == 11 && m.count == 20));
+  check(
+      reachableMilestone.steps.single.skill.id == 'buy-skill' &&
+          reachableMilestone.collectionBonus == 2160,
+      'collection substitutes obtainable purple for unavailable blue');
+  final goal = (
+    spirit: blockedMilestones.currentStat(true).ceil() + 1000,
+    stamina: blockedMilestones.currentStat(false).ceil() + 1000
+  );
+  final milestoneTarget =
+      blockedMilestones.targetPlansFor(goal, availableBooks: 0).first;
+  check(
+      milestoneTarget.reached &&
+          milestoneTarget.upgrade.steps.single.skill.id == 'buy-skill' &&
+          milestoneTarget.upgrade.collectionBonus == 2160,
+      'target planner includes 20-skill collection even with no personal boss reward');
+  for (final threshold in [3, 10, 20]) {
+    final o = StatUpgradeOverview([
+      AdviceBoss('already', '已学', 0, 0, [
+        for (var i = 0; i < threshold - 1; i++)
+          AdviceSkill('already$i', '技能$i', 11),
+      ]),
+      const AdviceBoss('trade-one', '可交易', 0, 0, [
+        AdviceSkill('trade-one-skill', '紫书', 10, tradable: true),
+      ]),
+    ], rules, 13);
+    final plan = o.suggestions(availableBooks: 0).first;
+    final bonus = plan.collectionMilestones
+        .firstWhere((m) => m.rank == 11 && m.count == threshold);
+    check(
+        plan.nearCollection &&
+            bonus.before == threshold - 1 &&
+            plan.spirit == plan.collectionBonus &&
+            plan.stamina == plan.collectionBonus,
+        'prioritize and count $threshold-skill milestone exactly');
+  }
 }

@@ -216,4 +216,39 @@ void main() {
     expect(find.text('现有通本：未填写'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  test('character creation and editing share the same stock setting', () {
+    final store = SkillStore();
+    store.addCharacter(
+      name: '库存测试',
+      gender: '女性',
+      school: '万花',
+      mind: '花间游',
+      position: '输出',
+      trainingBookStock: 15,
+    );
+    final character = store.characters.single;
+    expect(character.trainingBookStock, 15);
+    void edit({int? stock, bool clear = false}) {
+      store.updateCharacter(character,
+          name: character.name,
+          gender: character.gender,
+          school: character.school,
+          mind: character.mind,
+          position: character.position,
+          swapPoints: character.swapPoints,
+          weeklyCompleted: character.weeklyCompleted,
+          trainingBookStock: stock,
+          clearTrainingBookStock: clear);
+    }
+
+    edit(stock: 0);
+    expect(character.trainingBookStock, 0);
+    edit();
+    expect(character.trainingBookStock, 0);
+    edit(stock: 22);
+    expect(CharacterData.fromJson(character.toJson()).trainingBookStock, 22);
+    edit(clear: true);
+    expect(character.trainingBookStock, isNull);
+    store.dispose();
+  });
 }

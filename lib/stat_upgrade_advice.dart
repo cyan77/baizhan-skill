@@ -32,6 +32,11 @@ class AdviceStep {
   int? get trainingBooks => target >= 9 && target <= trainingBookTargetRank
       ? _trainingBookPart(skill.rank, target)
       : null;
+  // Unavailable blue books can only be upgraded with owned training books.
+  // An unknown map remains an unverified source, not a confirmed weekly drop.
+  bool get requiresOwnedBooks =>
+      !skill.tradable &&
+      (boss.weeklyCdCompleted || boss.weeklyFloors?.isEmpty == true);
   int get sourceTier => skill.tradable
       ? 0
       : (boss.weeklyCdCompleted
@@ -39,8 +44,23 @@ class AdviceStep {
           : (boss.weeklyFloors == null || boss.onDuty ? 1 : 2));
 }
 
+typedef CollectionMilestone = ({int rank, int count, int before, double bonus});
+
 class UpgradeAdvice {
-  UpgradeAdvice(this.goals, this.steps, this.spirit, this.stamina);
+  UpgradeAdvice(this.goals, this.steps, this.spirit, this.stamina,
+      {this.collectionMilestones = const []});
+  final List<CollectionMilestone> collectionMilestones;
+  double get collectionBonus =>
+      collectionMilestones.fold<double>(0, (sum, m) => sum + m.bonus);
+  bool get nearCollection =>
+      collectionMilestones.any((m) => m.count - m.before <= 3);
+  int get stockOnlyCount => steps.where((s) => s.requiresOwnedBooks).length;
+  int? get requiredStockBooks => _requiredStock(steps);
+  bool feasibleWithSources(int? available) {
+    final required = requiredStockBooks;
+    return required != null && required <= (available ?? 0);
+  }
+
   final List<String> goals;
   final List<AdviceStep> steps;
   final double spirit, stamina;
@@ -66,6 +86,22 @@ class UpgradeAdvice {
 
   bool fitsTrainingBooks(int available) =>
       !requiresOtherMaterials && knownTrainingBooks <= available;
+}
+
+int? _requiredStock(Iterable<AdviceStep> steps) {
+  var sum = 0;
+  for (final step in steps) {
+    if (!step.requiresOwnedBooks) continue;
+    final books = step.trainingBooks;
+    if (books == null) return null;
+    sum += books;
+  }
+  return sum;
+}
+
+bool _feasible(Iterable<AdviceStep> steps, int? stock) {
+  final required = _requiredStock(steps);
+  return required != null && required <= (stock ?? 0);
 }
 
 int _trainingBookPart(int from, int to) {
@@ -139,6 +175,39 @@ class StatUpgradeOverview {
     return (spirit: spirit, stamina: stamina);
   }
 
+  UpgradeAdvice _advice(List<String> goals, List<AdviceStep> steps,
+      ({double spirit, double stamina}) gain) {
+    final changes = {for (final step in steps) step.skill.id: step.target};
+    final milestones = <CollectionMilestone>[];
+    final previous = List<int>.filled(maxRank + 1, 0);
+    final next = List<int>.filled(maxRank + 1, 0);
+    for (final entry in _skills) {
+      previous[entry.skill.rank.clamp(0, maxRank)]++;
+      next[(changes[entry.skill.id] ?? entry.skill.rank).clamp(0, maxRank)]++;
+    }
+    var before = 0, after = 0;
+    for (var rank = maxRank; rank >= 1; rank--) {
+      before += previous[rank];
+      after += next[rank];
+      for (final entry in {
+        3: rules.threeSkillBonuses[rank] ?? 0,
+        10: rules.tenSkillBonuses[rank] ?? 0,
+        20: rules.twentySkillBonuses[rank] ?? 0,
+      }.entries) {
+        if (entry.value > 0 && before < entry.key && after >= entry.key) {
+          milestones.add((
+            rank: rank,
+            count: entry.key,
+            before: before,
+            bonus: entry.value
+          ));
+        }
+      }
+    }
+    return UpgradeAdvice(goals, steps, gain.spirit, gain.stamina,
+        collectionMilestones: milestones);
+  }
+
   double currentStat(bool spirit) =>
       baseCharacterStat +
       _baseBonus +
@@ -167,11 +236,14 @@ class StatUpgradeOverview {
       {bool preferSources = true, int? availableBooks}) {
     final base = _suggestionCache.putIfAbsent(
         preferSources, () => _buildSuggestions(preferSources));
-    if (availableBooks == null) return base;
-    // Preserve the existing source order within each availability group.
+    final feasible =
+        base.where((a) => a.feasibleWithSources(availableBooks)).toList();
+    if (availableBooks == null) return feasible;
+    // Inventory-only options first, then obtainable alternatives. The same
+    // stock cannot pay for multiple unavailable blue books in a single option.
     return [
-      ...base.where((a) => a.fitsTrainingBooks(availableBooks)),
-      ...base.where((a) => !a.fitsTrainingBooks(availableBooks)),
+      ...feasible.where((a) => a.fitsTrainingBooks(availableBooks)),
+      ...feasible.where((a) => !a.fitsTrainingBooks(availableBooks)),
     ];
   }
 
@@ -190,7 +262,7 @@ class StatUpgradeOverview {
       }
       final gain = _gain(steps);
       if (gain.spirit <= 0 && gain.stamina <= 0) return;
-      plans[key] = UpgradeAdvice([goal], steps, gain.spirit, gain.stamina);
+      plans[key] = _advice([goal], steps, gain);
     }
 
     for (final boss in bosses) {
@@ -250,10 +322,32 @@ class StatUpgradeOverview {
         if (entry.value <= 0 || needed <= 0 || needed > candidates.length) {
           continue;
         }
-        add('${entry.key} 项 $target 重及以上（已有 $count 项）', [
+        final goal = '${entry.key} 项 $target 重及以上（已有 $count 项）';
+        add(goal, [
           for (final p in candidates.take(needed))
             AdviceStep(p.boss, p.skill, target)
         ]);
+        // A near collection milestone must not disappear just because the
+        // closest-ranked blue skill is unavailable this week. Try a route
+        // that uses independently obtainable books, too.
+        final obtainable = candidates
+            .where(
+                (p) => !AdviceStep(p.boss, p.skill, target).requiresOwnedBooks)
+            .toList()
+          ..sort((a, b) {
+            final tier = AdviceStep(a.boss, a.skill, target)
+                .sourceTier
+                .compareTo(AdviceStep(b.boss, b.skill, target).sourceTier);
+            return tier != 0 ? tier : b.skill.rank.compareTo(a.skill.rank);
+          });
+        if (obtainable.length >= needed &&
+            candidates.take(needed).any((p) =>
+                AdviceStep(p.boss, p.skill, target).requiresOwnedBooks)) {
+          add(goal, [
+            for (final p in obtainable.take(needed))
+              AdviceStep(p.boss, p.skill, target),
+          ]);
+        }
       }
     }
 
@@ -261,6 +355,9 @@ class StatUpgradeOverview {
       ..sort((a, b) {
         var result = preferSources ? a.sourceTier.compareTo(b.sourceTier) : 0;
         if (result != 0) return result;
+        if (a.nearCollection != b.nearCollection) {
+          return a.nearCollection ? -1 : 1;
+        }
         result = a.steps.length.compareTo(b.steps.length);
         if (result != 0) return result;
         result = a.rankSteps.compareTo(b.rankSteps);
@@ -314,8 +411,7 @@ class StatUpgradeOverview {
       final key = signature.join('|');
       if (result.containsKey(key)) continue;
       final gain = _gain(steps);
-      result[key] =
-          UpgradeAdvice(candidate.goals, steps, gain.spirit, gain.stamina);
+      result[key] = _advice(candidate.goals, steps, gain);
     }
     return result.values.toList();
   }
@@ -431,7 +527,7 @@ class StatUpgradeOverview {
     final steps = chosen.values.toList()
       ..sort((a, b) => _trainingBookPart(a.skill.rank, a.target)
           .compareTo(_trainingBookPart(b.skill.rank, b.target)));
-    return UpgradeAdvice(['现有通本提升'], steps, gain.spirit, gain.stamina);
+    return _advice(['现有通本提升'], steps, gain);
   }
 
   /// Target-aware greedy search followed by exact marginal pruning.
@@ -442,7 +538,26 @@ class StatUpgradeOverview {
     final staminaGoal = staminaTarget ?? target;
     final spirit = currentStat(true), stamina = currentStat(false);
     if (spirit >= target && stamina >= staminaGoal) return null;
-    final limit = _targetRankLimit(target, staminaGoal, spirit, stamina);
+    final initialLimit = _targetRankLimit(target, staminaGoal, spirit, stamina);
+    TargetUpgradePlan? best;
+    for (var limit = initialLimit; limit <= maxRank; limit++) {
+      final plan = _planAtLimit(target, staminaGoal, spirit, stamina, limit,
+          preferSources, availableBooks);
+      if (plan?.reached == true) return plan;
+      if (plan != null &&
+          (best == null ||
+              math.min(plan.resultingSpirit, target) +
+                      math.min(plan.resultingStamina, staminaGoal) >
+                  math.min(best.resultingSpirit, target) +
+                      math.min(best.resultingStamina, staminaGoal))) {
+        best = plan;
+      }
+    }
+    return best;
+  }
+
+  TargetUpgradePlan? _planAtLimit(int target, int staminaGoal, double spirit,
+      double stamina, int limit, bool preferSources, int? availableBooks) {
     final candidates = availableBooks != null && limit >= 9
         ? _bookCandidates(preferSources, limit)
         : _targetCandidates.putIfAbsent(
@@ -486,6 +601,7 @@ class StatUpgradeOverview {
           ...chosen,
           for (final s in additions) s.skill.id: s
         };
+        if (!_feasible(merged.values, availableBooks)) continue;
         final newGain = _gain(merged.values.toList());
         final useful = math.min(
                 spiritGap, math.max(0.0, newGain.spirit - gain.spirit)) +
@@ -497,7 +613,7 @@ class StatUpgradeOverview {
         final effort = additions.fold<double>(0, (sum, s) {
           final from = chosen[s.skill.id]?.target ?? s.skill.rank;
           final sourceWeight =
-              preferSources ? [1.0, 1.25, 1.65][s.sourceTier] : 1.0;
+              preferSources ? [1.0, 1.6, 1.65][s.sourceTier] : 1.0;
           // 12/13 rank increments have unknown material costs. Penalize
           // them as higher-rank choices, without claiming book quantities.
           var rankEffort = availableBooks != null && s.target >= 9
@@ -582,7 +698,7 @@ class StatUpgradeOverview {
             chosen[step.skill.id] = AdviceStep(step.boss, step.skill, lowered);
           }
           final reduced = _gain(chosen.values.toList());
-          if (reaches(reduced)) {
+          if (_feasible(chosen.values, availableBooks) && reaches(reduced)) {
             gain = reduced;
             changed = true;
           } else {
@@ -605,11 +721,7 @@ class StatUpgradeOverview {
         ? (weeklyCdCompleted ? '紫书优先（本周 CD 已完成）' : '紫书／本周首领优先')
         : '少升重备选';
     return TargetUpgradePlan(
-        label,
-        UpgradeAdvice([label], steps, gain.spirit, gain.stamina),
-        target,
-        spirit,
-        stamina,
+        label, _advice([label], steps, gain), target, spirit, stamina,
         staminaTarget: staminaGoal);
   }
 

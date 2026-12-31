@@ -124,7 +124,11 @@ jobs:
 
       - name: Read application version
         run: |
-          version=$(grep '^version:' pubspec.yaml | sed -E 's/^version:\s*([^+]+).*/\1/')
+          version=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)(\+.*)?$/\1/p' pubspec.yaml)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid application version: $version" >&2
+            exit 1
+          fi
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Package macOS installer
@@ -192,6 +196,15 @@ jobs:
             in_section && $0 ~ /^## / { exit }
             in_section { print }
           ' CHANGELOG.md > release-notes.md
+
+      - name: Verify versioned release assets
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release-metadata.outputs.tag }}
+        run: |
+          for asset in "BaizhanSkill-Windows-x64-${RELEASE_TAG}.zip" "BaizhanSkill-Windows-x64-Setup-${RELEASE_TAG}.exe" "BaizhanSkill-macOS-Setup-${RELEASE_TAG}.pkg"; do
+            test -s "release-assets/$asset" || { echo "Missing release asset: $asset"; exit 1; }
+          done
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
