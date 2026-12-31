@@ -296,4 +296,66 @@ void main() {
           .label
           .contains('CD 已完成'),
       'completed CD plan never claims weekly boss priority');
+  StatUpgradeOverview inventoryOverview(List<int> ranks) =>
+      StatUpgradeOverview([
+        for (var i = 0; i < ranks.length; i++)
+          AdviceBoss('stock$i', '库存首领$i', 40, 40,
+              [AdviceSkill('stock-skill$i', '库存技能$i', ranks[i])])
+      ], rules, 13);
+  for (final entry in [(0, 1, 9), (8, 1, 9), (9, 2, 10), (10, 5, 11)]) {
+    final o = inventoryOverview([entry.$1]);
+    final plan = o.inventoryUpgrade(entry.$2)!;
+    check(
+        plan.trainingBooks == entry.$2 && plan.steps.single.target == entry.$3,
+        'actual inventory breakpoint ${entry.$1} to ${entry.$3}');
+    check(o.inventoryUpgrade(entry.$2 - 1) == null,
+        'insufficient inventory cannot buy breakpoint ${entry.$3}');
+  }
+  final stockOverview = inventoryOverview([10, 10]);
+  final stockTarget = (
+    spirit: stockOverview.currentStat(true).ceil() + 1600,
+    stamina: stockOverview.currentStat(false).ceil() + 1600
+  );
+  final stockPlans =
+      stockOverview.targetPlansFor(stockTarget, availableBooks: 5);
+  check(
+      stockPlans.first.label == '现有通本提升' &&
+          !stockPlans.first.reached &&
+          stockPlans.first.upgrade.trainingBooks == 5 &&
+          stockPlans.first.upgrade.steps.single.target == 11,
+      'partial plan respects inventory');
+  check(
+      stockPlans
+          .skip(1)
+          .any((p) => p.reached && p.upgrade.knownTrainingBooks > 5),
+      'full target plan separately reports required additional books');
+  final fundedPlans =
+      stockOverview.targetPlansFor(stockTarget, availableBooks: 10);
+  check(
+      fundedPlans.length == 1 &&
+          fundedPlans.first.reached &&
+          fundedPlans.first.upgrade.trainingBooks == 10,
+      'fully funded target uses only owned books');
+  final stockFree = stockOverview.inventoryUpgrade(100)!;
+  check(
+      stockFree.steps.every((s) => s.target <= 11) &&
+          stockFree.trainingBooks == 10,
+      'unlimited stock never used for ranks 12 or 13');
+  final stockSuggestions = stockOverview.suggestions(availableBooks: 5);
+  check(
+      stockSuggestions.first.fitsTrainingBooks(5) &&
+          stockSuggestions
+              .skipWhile((s) => s.fitsTrainingBooks(5))
+              .every((s) => !s.fitsTrainingBooks(5)),
+      'affordable suggestions sorted first');
+  final mixed = UpgradeAdvice([], [
+    AdviceStep(
+        stockOverview.bosses.first, stockOverview.bosses.first.skills.first, 12)
+  ], 0, 0);
+  check(
+      mixed.knownTrainingBooks == 5 &&
+          mixed.trainingBooks == null &&
+          mixed.requiresOtherMaterials &&
+          !mixed.fitsTrainingBooks(100),
+      'mixed higher ranks require other materials');
 }

@@ -26,11 +26,16 @@ class AppRelease {
             ? const [macosInstallerAssetName]
             : const <String>[];
     for (final name in candidates) {
-      final uri = assets[name];
+      final uri = downloadUriForAsset(name);
       if (uri != null) return uri;
     }
     return Platform.isWindows || Platform.isMacOS ? null : pageUri;
   }
+
+  // Match the declared release version exactly before falling back to legacy
+  // fixed names. Never pick an installer for the wrong version or platform.
+  Uri? downloadUriForAsset(String legacyName) =>
+      assets[versionedAssetName(legacyName, version)] ?? assets[legacyName];
 
   String get platformDownloadLabel {
     if (Platform.isWindows) {
@@ -39,6 +44,13 @@ class AppRelease {
     if (Platform.isMacOS) return '下载 macOS 安装版';
     return '打开发布页';
   }
+}
+
+String versionedAssetName(String legacyName, String version) {
+  final extension = legacyName.lastIndexOf('.');
+  final normalized = version.replaceFirst(RegExp(r'^v'), '').split('+').first;
+  if (extension <= 0 || normalized.isEmpty) return legacyName;
+  return '${legacyName.substring(0, extension)}-v$normalized${legacyName.substring(extension)}';
 }
 
 String windowsUpdateAssetName({required bool installed}) =>

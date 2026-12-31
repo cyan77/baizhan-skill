@@ -2,6 +2,7 @@ import 'package:baizhan_skill/main.dart';
 import 'package:baizhan_skill/stat_upgrade_advice.dart';
 import 'package:baizhan_skill/boss_catalog_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
 import 'stat_upgrade_advice_contract.dart' as contract;
 
 void main() {
@@ -149,5 +150,70 @@ void main() {
             .sourceTier,
         0);
     store.dispose();
+  });
+  test(
+      'training book stock persists per character and distinguishes zero from unset',
+      () {
+    final legacy = CharacterData(
+        id: 'stock',
+        name: '测试角色',
+        gender: '女性',
+        school: '万花',
+        mind: '花间游',
+        position: '输出',
+        levels: {});
+    expect(legacy.toJson().containsKey('trainingBookStock'), isFalse);
+    final second = CharacterData.fromJson(legacy.toJson());
+    legacy.trainingBookStock = 0;
+    expect(CharacterData.fromJson(legacy.toJson()).trainingBookStock, 0);
+    expect(second.trainingBookStock, isNull);
+    legacy.trainingBookStock = 25;
+    expect(CharacterData.fromJson(legacy.toJson()).trainingBookStock, 25);
+    legacy.trainingBookStock = null;
+    expect(CharacterData.fromJson(legacy.toJson()).trainingBookStock, isNull);
+  });
+  testWidgets(
+      'stock editor accepts zero, clears limit, and updates recommendation',
+      (tester) async {
+    int? stock;
+    final overview = StatUpgradeOverview([
+      const AdviceBoss(
+          'stock', '库存首领', 40, 40, [AdviceSkill('stock-skill', '库存技能', 10)]),
+    ], BossStatRules.defaults(), 13);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: StatefulBuilder(builder: (context, setState) {
+        return SingleChildScrollView(
+            child: StatUpgradePanel(
+          overview: overview,
+          targetFloor: freeUpgradeFloor,
+          onTargetChanged: (_) {},
+          onCustomTargetChanged: (_) {},
+          trainingBookStock: stock,
+          onTrainingBookStockChanged: (value) => setState(() => stock = value),
+        ));
+      }),
+    )));
+    await tester.tap(find.text('现有通本：未填写'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '0');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(stock, 0);
+    expect(find.text('现有通本：0 本'), findsOneWidget);
+    await tester.tap(find.text('现有通本：0 本'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '5');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(stock, 5);
+    expect(find.text('库存内提升方案'), findsOneWidget);
+    expect(find.text('现有通本提升'), findsOneWidget);
+    await tester.tap(find.text('现有通本：5 本'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不限制'));
+    await tester.pumpAndSettle();
+    expect(stock, isNull);
+    expect(find.text('现有通本：未填写'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

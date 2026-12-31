@@ -29,6 +29,9 @@ class AdviceStep {
   final AdviceBoss boss;
   final AdviceSkill skill;
   final int target;
+  int? get trainingBooks => target >= 9 && target <= trainingBookTargetRank
+      ? _trainingBookPart(skill.rank, target)
+      : null;
   int get sourceTier => skill.tradable
       ? 0
       : (boss.weeklyCdCompleted
@@ -51,16 +54,24 @@ class UpgradeAdvice {
   int get rankSteps =>
       steps.fold(0, (sum, step) => sum + step.target - step.skill.rank);
 
-  // The known training book can only raise skills to ranks 9–11.
-  int? get trainingBooks {
-    if (steps.any((s) => s.target < 9 || s.target > trainingBookTargetRank)) {
-      return null;
-    }
-    return steps.fold<int>(
-        0,
-        (sum, s) =>
-            sum + trainingBookCost(s.skill.rank) - trainingBookCost(s.target));
-  }
+  // Count only the part that can be paid for with known training books.
+  // A target below 9 or above 11 needs other materials as well.
+  int get knownTrainingBooks => steps.fold<int>(
+      0, (sum, s) => sum + _trainingBookPart(s.skill.rank, s.target));
+
+  bool get requiresOtherMaterials =>
+      steps.any((s) => s.target < 9 || s.target > trainingBookTargetRank);
+
+  int? get trainingBooks => requiresOtherMaterials ? null : knownTrainingBooks;
+
+  bool fitsTrainingBooks(int available) =>
+      !requiresOtherMaterials && knownTrainingBooks <= available;
+}
+
+int _trainingBookPart(int from, int to) {
+  if (to <= from || to < 9 || from >= trainingBookTargetRank) return 0;
+  return trainingBookCost(from) -
+      trainingBookCost(math.min(to, trainingBookTargetRank));
 }
 
 const floorStatTargets = <int, int>{110: 36000, 120: 49500, 130: 72000};
@@ -152,9 +163,17 @@ class StatUpgradeOverview {
 
   final _suggestionCache = <bool, List<UpgradeAdvice>>{};
 
-  List<UpgradeAdvice> suggestions({bool preferSources = true}) =>
-      _suggestionCache.putIfAbsent(
-          preferSources, () => _buildSuggestions(preferSources));
+  List<UpgradeAdvice> suggestions(
+      {bool preferSources = true, int? availableBooks}) {
+    final base = _suggestionCache.putIfAbsent(
+        preferSources, () => _buildSuggestions(preferSources));
+    if (availableBooks == null) return base;
+    // Preserve the existing source order within each availability group.
+    return [
+      ...base.where((a) => a.fitsTrainingBooks(availableBooks)),
+      ...base.where((a) => !a.fitsTrainingBooks(availableBooks)),
+    ];
+  }
 
   List<UpgradeAdvice> _buildSuggestions(bool preferSources,
       {int? rankLimit, bool allBossRanks = false}) {
@@ -281,19 +300,155 @@ class StatUpgradeOverview {
     return maxRank;
   }
 
+  /// Promote low milestones to rank 9: a single training book jumps a
+  /// rank 0–8 skill directly to 9, rather than buying each intervening rank.
+  List<UpgradeAdvice> _bookReadyCandidates(List<UpgradeAdvice> candidates) {
+    final result = <String, UpgradeAdvice>{};
+    for (final candidate in candidates) {
+      final steps = [
+        for (final s in candidate.steps)
+          AdviceStep(s.boss, s.skill, math.max(9, s.target)),
+      ];
+      final signature = steps.map((s) => '${s.skill.id}:${s.target}').toList()
+        ..sort();
+      final key = signature.join('|');
+      if (result.containsKey(key)) continue;
+      final gain = _gain(steps);
+      result[key] =
+          UpgradeAdvice(candidate.goals, steps, gain.spirit, gain.stamina);
+    }
+    return result.values.toList();
+  }
+
+  final _bookCandidateCache = <(bool, int), List<UpgradeAdvice>>{};
+
+  List<UpgradeAdvice> _bookCandidates(bool preferSources, int limit) =>
+      _bookCandidateCache.putIfAbsent(
+          (preferSources, limit),
+          () => _bookReadyCandidates(_targetCandidates.putIfAbsent(
+              (preferSources, limit),
+              () => _buildSuggestions(preferSources,
+                  rankLimit: limit, allBossRanks: true))));
+
+  /// A feasible, inventory-only route. No assumed drops or other materials.
+  /// With no goal, spend books on useful attribute gains; with a goal, stop
+  /// as soon as both thresholds are reached, or no affordable milestone
+  /// remains. The budget refers to unique merged upgrades, not single rows.
+  UpgradeAdvice? inventoryUpgrade(int available, {StatTarget? target}) {
+    if (available <= 0 || maxRank < 9) return null;
+    final spirit = currentStat(true), stamina = currentStat(false);
+    final candidates =
+        _bookCandidates(false, math.min(trainingBookTargetRank, maxRank));
+    final chosen = <String, AdviceStep>{};
+    var gain = (spirit: 0.0, stamina: 0.0);
+    var spent = 0;
+    bool reaches(({double spirit, double stamina}) increase) =>
+        target != null &&
+        spirit + increase.spirit >= target.spirit &&
+        stamina + increase.stamina >= target.stamina;
+    if (reaches(gain)) return null;
+    while (spent < available && !reaches(gain)) {
+      List<AdviceStep>? best;
+      ({double spirit, double stamina})? bestGain;
+      var bestCost = 0;
+      var bestScore = -1.0;
+      var bestFinish = double.infinity;
+      var bestReaches = false;
+      final gapSpirit = target == null
+          ? double.infinity
+          : math.max(0.0, target.spirit - spirit - gain.spirit);
+      final gapStamina = target == null
+          ? double.infinity
+          : math.max(0.0, target.stamina - stamina - gain.stamina);
+      for (final candidate in candidates) {
+        final additions = candidate.steps
+            .where(
+                (s) => s.target > (chosen[s.skill.id]?.target ?? s.skill.rank))
+            .toList();
+        if (additions.isEmpty) continue;
+        final cost = additions.fold<int>(
+            0,
+            (sum, s) =>
+                sum +
+                _trainingBookPart(
+                    chosen[s.skill.id]?.target ?? s.skill.rank, s.target));
+        if (cost <= 0 || cost > available - spent) continue;
+        final merged = {...chosen, for (final s in additions) s.skill.id: s};
+        final increase = _gain(merged.values.toList());
+        final ds = math.max(0.0, increase.spirit - gain.spirit);
+        final dt = math.max(0.0, increase.stamina - gain.stamina);
+        final useful = math.min(gapSpirit, ds) + math.min(gapStamina, dt);
+        if (useful <= 0) continue;
+        final complete = reaches(increase);
+        final score = useful / cost;
+        final surplus =
+            math.max(0.0, ds - gapSpirit) + math.max(0.0, dt - gapStamina);
+        final finish = cost + surplus / math.max(1.0, gapSpirit + gapStamina);
+        if (best == null ||
+            (complete && !bestReaches) ||
+            (complete == bestReaches &&
+                (complete ? finish < bestFinish : score > bestScore))) {
+          best = additions;
+          bestGain = increase;
+          bestCost = cost;
+          bestScore = score;
+          bestFinish = finish;
+          bestReaches = complete;
+        }
+      }
+      if (best == null || bestGain == null) break;
+      for (final step in best) {
+        chosen[step.skill.id] = step;
+      }
+      spent += bestCost;
+      gain = bestGain;
+    }
+    if (chosen.isEmpty) return null;
+    // Prune only at actual training-book breakpoints; rank 9 cannot be
+    // reduced to rank 8 using this item.
+    if (reaches(gain)) {
+      var changed = true;
+      while (changed) {
+        changed = false;
+        for (final step in chosen.values.toList()
+          ..sort((a, b) => b.target.compareTo(a.target))) {
+          final lowered = step.target - 1;
+          if (lowered < 9 || lowered <= step.skill.rank) {
+            chosen.remove(step.skill.id);
+          } else {
+            chosen[step.skill.id] = AdviceStep(step.boss, step.skill, lowered);
+          }
+          final reduced = _gain(chosen.values.toList());
+          if (reaches(reduced)) {
+            gain = reduced;
+            changed = true;
+          } else {
+            chosen[step.skill.id] = step;
+          }
+        }
+      }
+    }
+    final steps = chosen.values.toList()
+      ..sort((a, b) => _trainingBookPart(a.skill.rank, a.target)
+          .compareTo(_trainingBookPart(b.skill.rank, b.target)));
+    return UpgradeAdvice(['现有通本提升'], steps, gain.spirit, gain.stamina);
+  }
+
   /// Target-aware greedy search followed by exact marginal pruning.
   /// Obtainable books remain preferred, but not at the cost of vastly more
   /// unnecessary upgrades. The result is a heuristic, not a global optimum.
   TargetUpgradePlan? planToward(int target,
-      {int? staminaTarget, bool preferSources = true}) {
+      {int? staminaTarget, bool preferSources = true, int? availableBooks}) {
     final staminaGoal = staminaTarget ?? target;
     final spirit = currentStat(true), stamina = currentStat(false);
     if (spirit >= target && stamina >= staminaGoal) return null;
     final limit = _targetRankLimit(target, staminaGoal, spirit, stamina);
-    final candidates = _targetCandidates.putIfAbsent(
-        (preferSources, limit),
-        () => _buildSuggestions(preferSources,
-            rankLimit: limit, allBossRanks: true));
+    final candidates = availableBooks != null && limit >= 9
+        ? _bookCandidates(preferSources, limit)
+        : _targetCandidates.putIfAbsent(
+            (preferSources, limit),
+            () => _buildSuggestions(preferSources,
+                rankLimit: limit, allBossRanks: true));
     final chosen = <String, AdviceStep>{};
     var gain = (spirit: 0.0, stamina: 0.0);
     bool reaches(({double spirit, double stamina}) increase) =>
@@ -317,6 +472,10 @@ class StatUpgradeOverview {
       var bestScore = -1.0;
       var bestExcess = double.infinity;
       var bestReaches = false;
+      final existingBooks = availableBooks == null
+          ? 0
+          : chosen.values.fold<int>(
+              0, (sum, s) => sum + _trainingBookPart(s.skill.rank, s.target));
       for (final candidate in candidates) {
         final additions = candidate.steps
             .where(
@@ -341,22 +500,42 @@ class StatUpgradeOverview {
               preferSources ? [1.0, 1.25, 1.65][s.sourceTier] : 1.0;
           // 12/13 rank increments have unknown material costs. Penalize
           // them as higher-rank choices, without claiming book quantities.
-          var rankEffort = 0.0;
+          var rankEffort = availableBooks != null && s.target >= 9
+              ? _trainingBookPart(from, s.target).toDouble()
+              : 0.0;
           for (var r = from + 1; r <= s.target; r++) {
+            if (availableBooks != null &&
+                s.target >= 9 &&
+                r <= trainingBookTargetRank) {
+              continue;
+            }
             rankEffort += r <= trainingBookTargetRank
                 ? 1.0
                 : 1.0 + (r - trainingBookTargetRank);
           }
           return sum + rankEffort * sourceWeight;
         });
+        final extraBooks = availableBooks == null
+            ? 0
+            : additions.fold<int>(
+                0,
+                (sum, s) =>
+                    sum +
+                    _trainingBookPart(
+                        chosen[s.skill.id]?.target ?? s.skill.rank, s.target));
+        final shortage = availableBooks == null
+            ? 0
+            : math.max(0, existingBooks + extraBooks - availableBooks) -
+                math.max(0, existingBooks - availableBooks);
+        final effectiveEffort = effort + shortage * 0.5;
         final completes = reaches(newGain);
         final overflow = excess(newGain);
-        final score = useful / effort;
+        final score = useful / effectiveEffort;
         // When closing the remaining gap, explicitly charge for excess
         // relative to that gap. This lets a much tighter weekly-boss route
         // beat a disproportionately large purple-book milestone.
         final finishingEffort =
-            effort + overflow / math.max(1.0, spiritGap + staminaGap);
+            effectiveEffort + overflow / math.max(1.0, spiritGap + staminaGap);
         final better = best == null ||
             (completes && !bestReaches) ||
             (completes == bestReaches &&
@@ -396,7 +575,8 @@ class StatUpgradeOverview {
           });
         for (final step in removable) {
           final lowered = step.target - 1;
-          if (lowered <= step.skill.rank) {
+          if (lowered <= step.skill.rank ||
+              (availableBooks != null && lowered < 9)) {
             chosen.remove(step.skill.id);
           } else {
             chosen[step.skill.id] = AdviceStep(step.boss, step.skill, lowered);
@@ -433,16 +613,30 @@ class StatUpgradeOverview {
         staminaTarget: staminaGoal);
   }
 
-  List<TargetUpgradePlan> targetPlans(int floor) {
+  List<TargetUpgradePlan> targetPlans(int floor, {int? availableBooks}) {
     final target = floorStatTargets[floor];
     if (target == null) return [];
-    return targetPlansFor((spirit: target, stamina: target));
+    return targetPlansFor((spirit: target, stamina: target),
+        availableBooks: availableBooks);
   }
 
-  List<TargetUpgradePlan> targetPlansFor(StatTarget target) {
-    final preferred = planToward(target.spirit, staminaTarget: target.stamina);
+  List<TargetUpgradePlan> targetPlansFor(StatTarget target,
+      {int? availableBooks}) {
+    final inventory = availableBooks == null
+        ? null
+        : inventoryUpgrade(availableBooks, target: target);
+    final inventoryPlan = inventory == null
+        ? null
+        : TargetUpgradePlan(inventory.goals.first, inventory, target.spirit,
+            currentStat(true), currentStat(false),
+            staminaTarget: target.stamina);
+    if (inventoryPlan?.reached == true) return [inventoryPlan!];
+    final preferred = planToward(target.spirit,
+        staminaTarget: target.stamina, availableBooks: availableBooks);
     final alternate = planToward(target.spirit,
-        staminaTarget: target.stamina, preferSources: false);
+        staminaTarget: target.stamina,
+        preferSources: false,
+        availableBooks: availableBooks);
     String signature(TargetUpgradePlan plan) {
       final keys = plan.upgrade.steps
           .map((s) => '${s.skill.id}:${s.target}')
@@ -451,11 +645,14 @@ class StatUpgradeOverview {
       return keys.join('|');
     }
 
-    return [
-      if (preferred != null) preferred,
-      if (alternate != null &&
-          (preferred == null || signature(preferred) != signature(alternate)))
-        alternate,
+    final result = <TargetUpgradePlan>[
+      if (inventoryPlan != null) inventoryPlan,
     ];
+    for (final plan in [preferred, alternate]) {
+      if (plan != null && !result.any((p) => signature(p) == signature(plan))) {
+        result.add(plan);
+      }
+    }
+    return result;
   }
 }

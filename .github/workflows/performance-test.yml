@@ -61,15 +61,15 @@ jobs:
               shutil.copy2(source / name, dest / name)
           '@ | python -
 
-      - name: Package Windows client
-        shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath BaizhanSkill-Windows-x64.zip
-
       - name: Read application version
         shell: pwsh
         run: |
           $version = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*(.+)$').Matches.Groups[1].Value.Trim() -replace '\+.*$', '')
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package Windows client
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "BaizhanSkill-Windows-x64-v$($env:APP_VERSION).zip"
 
       - name: Build Windows installer
         shell: pwsh
@@ -91,8 +91,8 @@ jobs:
         with:
           name: BaizhanSkill-Windows-x64
           path: |
-            BaizhanSkill-Windows-x64.zip
-            installer/output/BaizhanSkill-Windows-x64-Setup.exe
+            BaizhanSkill-Windows-x64-v${{ env.APP_VERSION }}.zip
+            installer/output/BaizhanSkill-Windows-x64-Setup-v${{ env.APP_VERSION }}.exe
           if-no-files-found: error
 
   publish-test:
