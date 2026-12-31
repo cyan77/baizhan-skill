@@ -1,12 +1,20 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:baizhan_skill/boss_catalog_service.dart';
 import 'package:baizhan_skill/character_excel_import.dart';
+import 'package:baizhan_skill/main.dart';
+import 'package:baizhan_skill/season_bosses.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'character_excel_import_contract.dart' as contract;
+
 void main() {
+  test('standalone Excel import contract', contract.main);
   test('parses a supported single-sheet character workbook', () {
-    final data = CharacterExcelParser.parse(_characterWorkbook());
+    final data = CharacterExcelParser.parse(contract.characterWorkbook());
 
     expect(data.name, '测试角色');
     expect(data.gender, '女性');
@@ -14,38 +22,59 @@ void main() {
   });
 
   test('imports rank 13 and clamps ranks above the new cap', () {
-    final data = CharacterExcelParser.parse(_characterWorkbook(rank: 13));
+    final data =
+        CharacterExcelParser.parse(contract.characterWorkbook(rank: 13));
     expect(data.skillLevels, {'万花金创药': 13});
-    final clamped = CharacterExcelParser.parse(_characterWorkbook(rank: 14));
+    final clamped =
+        CharacterExcelParser.parse(contract.characterWorkbook(rank: 14));
     expect(clamped.skillLevels, {'万花金创药': 13});
+  });
+
+  test('old all-ten workbook matches latest stats without learning new bosses',
+      () {
+    final catalog = RemoteBossCatalog.fromJson(
+        jsonDecode(File('data/baizhan-bosses.json').readAsStringSync())
+            as Map<String, dynamic>);
+    final store = SkillStore()..statRules = catalog.rules;
+    store.bosses.addAll(catalog.bosses
+        .map((raw) => Boss.fromJson(Map<String, dynamic>.from(raw as Map))));
+    final data = CharacterExcelData(
+      name: '全十重',
+      gender: '女性',
+      skillLevels: {
+        for (final boss in store.bosses.where((b) => !isNewSeasonBoss(b.name)))
+          for (final skill in boss.skills) skill.name: 10,
+      },
+    );
+    final draft = excelSkillLevelsForDraft(store, data, isNewCharacter: true);
+    final previewSpirit =
+        store.statForLevels('女性', (s) => draft[s.name] ?? 1, true);
+    final previewStamina =
+        store.statForLevels('女性', (s) => draft[s.name] ?? 1, false);
+    expect(previewSpirit, 62290);
+    expect(previewStamina, 61210);
+    store.addCharacter(
+        name: data.name,
+        gender: data.gender,
+        school: '未设置',
+        mind: '未设置',
+        position: '输出',
+        skillLevelsByName: draft);
+    final character = store.characters.single;
+    expect(store.stat(character.id, true), previewSpirit);
+    expect(store.stat(character.id, false), previewStamina);
+    final newSkill =
+        store.bosses.firstWhere((b) => isNewSeasonBoss(b.name)).skills.first;
+    expect(character.levels[newSkill.id], 0);
+    character.levels[newSkill.id] = 13;
+    store.importCharacterExcel(data);
+    expect(character.levels[newSkill.id], 13);
+    expect(store.upgradeOverview(character).exactCount(13), 1);
+    store.dispose();
   });
 
   test('rejects damaged workbooks with a readable format error', () {
     expect(() => CharacterExcelParser.parse(Uint8List.fromList([1, 2, 3])),
         throwsA(anyOf(isA<FormatException>(), isA<ArchiveException>())));
   });
-}
-
-Uint8List _characterWorkbook({int rank = 8}) {
-  final archive = Archive()
-    ..addFile(ArchiveFile.string('xl/workbook.xml', '''
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="测试角色" sheetId="1" r:id="rId1"/></sheets>
-</workbook>'''))
-    ..addFile(ArchiveFile.string('xl/_rels/workbook.xml.rels', '''
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
-</Relationships>'''))
-    ..addFile(ArchiveFile.string('xl/worksheets/sheet1.xml', '''
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetData>
-    <row r="1"><c r="A1" t="inlineStr"><is><t>角色性别</t></is></c></row>
-    <row r="2"><c r="A2" t="inlineStr"><is><t>女性</t></is></c></row>
-    <row r="4"><c r="A4" t="inlineStr"><is><t>首领名字</t></is></c></row>
-    <row r="5"><c r="B5" t="inlineStr"><is><t>万花金创药</t></is></c></row>
-    <row r="6"><c r="B6"><v>$rank</v></c></row>
-  </sheetData>
-</worksheet>'''));
-  return Uint8List.fromList(ZipEncoder().encode(archive));
 }

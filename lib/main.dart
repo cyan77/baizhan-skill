@@ -26,6 +26,7 @@ import 'sync_service.dart';
 import 'theme_settings.dart';
 import 'training_book.dart';
 import 'stat_upgrade_advice.dart';
+import 'weekly_boss_schedule.dart';
 import 'update_service.dart';
 
 const navy = Color(0xffffffff);
@@ -369,6 +370,7 @@ void main() async {
   final store = SkillStore();
   await store.load();
   runApp(BattleSkillsApp(store: store));
+  store.startWeeklyBossAutoRefresh();
   // Icon metadata loads independently of all local character and skill data.
   if (store.jx3boxIcons.skills.length <= newSeasonSkillIconIds.length + 1 ||
       store.jx3boxIcons.bosses.isEmpty) {
@@ -539,6 +541,35 @@ Map<String, int> normalizeGenderSkillLevels(
   return normalized;
 }
 
+Map<String, int> excelSkillLevelsForDraft(
+    SkillStore store, CharacterExcelData data, {required bool isNewCharacter}) {
+  final levels =
+      normalizeGenderSkillLevels(store, data.gender, data.skillLevels);
+  if (isNewCharacter) {
+    for (final boss in store.bosses.where((boss) => isNewSeasonBoss(boss.name))) {
+      for (final skill in boss.skills) {
+        levels.putIfAbsent(skill.name, () => 0);
+      }
+    }
+  }
+  return levels;
+}
+
+/// A skill screenshot is a full snapshot, not an incremental import.
+/// Populate all catalog entries explicitly so an older saved rank cannot
+/// survive when the skill was not recognized in the current picture.
+Map<String, int> imageSkillLevelsForDraft(
+    SkillStore store, String gender, Map<String, int> recognized) {
+  final levels = normalizeGenderSkillLevels(store, gender, recognized);
+  return {
+    for (final boss in store.bosses)
+      for (final skill in boss.skills)
+        skill.name: skillAppliesToGender(skill, gender)
+            ? (levels[skill.name] ?? 0).clamp(0, store.maxSkillRank).toInt()
+            : 0,
+  };
+}
+
 class BossImportResult {
   const BossImportResult(
       {required this.bossesAdded, required this.skillsAdded});
@@ -637,6 +668,142 @@ class SkillStore extends ChangeNotifier {
   String characterGenderFilter = '全部';
   String characterSchoolFilter = '全部';
   static const storageKey = 'battle_skill_data_v3';
+  static const weeklyBossCacheKey = 'jx3box_weekly_bosses_v1';
+  static const upgradeTargetCacheKey = 'upgrade_target_by_character_v1';
+  WeeklyBossSchedule? _weeklyBossSchedule;
+  String? _weeklyBossCompletedWeek;
+  DateTime? _weeklyBossRetryAt;
+  Timer? _weeklyBossRefreshTimer;
+  AppLifecycleListener? _weeklyBossLifecycle;
+  bool _weeklyBossAutoRefreshStarted = false;
+  final WeeklyBossService _weeklyBossService = WeeklyBossService();
+  final Map<String, int> _upgradeTargets = {};
+  final Map<String, StatTarget> _customUpgradeTargets = {};
+  bool weeklyBossesBusy = false;
+  String? weeklyBossesError;
+
+  WeeklyBossSchedule? get weeklyBossSchedule {
+    final schedule = _weeklyBossSchedule;
+    return schedule != null && schedule.isCurrent(DateTime.now()) ? schedule : null;
+  }
+
+  DateTime get weeklyBossNextRefreshAt => nextWeeklyBossRefreshAt(
+      DateTime.now(), completedWeek: _weeklyBossCompletedWeek,
+      retryAt: _weeklyBossRetryAt);
+
+  void startWeeklyBossAutoRefresh() {
+    if (_disposed || _weeklyBossAutoRefreshStarted) return;
+    _weeklyBossAutoRefreshStarted = true;
+    _weeklyBossLifecycle = AppLifecycleListener(onResume: _checkWeeklyBossRefresh);
+    _checkWeeklyBossRefresh();
+  }
+
+  void _checkWeeklyBossRefresh() {
+    _weeklyBossRefreshTimer?.cancel();
+    _weeklyBossRefreshTimer = null;
+    if (_disposed || !_weeklyBossAutoRefreshStarted || weeklyBossesBusy) return;
+    final now = DateTime.now();
+    final next = nextWeeklyBossRefreshAt(now,
+        completedWeek: _weeklyBossCompletedWeek, retryAt: _weeklyBossRetryAt);
+    if (!next.isAfter(now)) {
+      unawaited(refreshWeeklyBosses());
+      return;
+    }
+    final wake = nextWeeklyBossWakeAt(now, next);
+    _weeklyBossRefreshTimer = Timer(wake.difference(now), _checkWeeklyBossRefresh);
+    // At the Monday boundary the previous week's map becomes unavailable
+    // even though the new fetch is deliberately deferred until 11:00.
+    notifyListeners();
+  }
+
+  Future<void> refreshWeeklyBosses() async {
+    if (_disposed || weeklyBossesBusy) return;
+    _weeklyBossRefreshTimer?.cancel();
+    _weeklyBossRefreshTimer = null;
+    weeklyBossesBusy = true;
+    weeklyBossesError = null;
+    notifyListeners();
+    try {
+      final schedule = await _weeklyBossService.fetch();
+      if (_disposed) return;
+      final now = DateTime.now();
+      if (!schedule.isCurrent(now)) {
+        throw const FormatException('地图已跨周失效');
+      }
+      _weeklyBossSchedule = schedule;
+      _weeklyBossCompletedWeek = completedWeeklyBossRefresh(now, schedule);
+      _weeklyBossRetryAt = null;
+      // An unavailable preference store must not discard a valid live schedule.
+      try {
+        final preferences = _prefs ?? await SharedPreferences.getInstance();
+        await preferences.setString(weeklyBossCacheKey, jsonEncode({
+          ...schedule.toJson(),
+          'completedWeek': _weeklyBossCompletedWeek,
+        }));
+      } catch (_) {}
+    } catch (_) {
+      if (_disposed) return;
+      weeklyBossesError = '本周地图暂未更新或连接失败';
+      final now = DateTime.now();
+      _weeklyBossRetryAt = now.isBefore(chinaWeeklyBossRefreshAt(now))
+          ? null : now.add(weeklyBossRetryInterval);
+    } finally {
+      weeklyBossesBusy = false;
+      if (!_disposed) {
+        if (_weeklyBossAutoRefreshStarted) {
+          _checkWeeklyBossRefresh();
+        } else {
+          notifyListeners();
+        }
+      }
+    }
+  }
+
+  int upgradeTargetFloor(CharacterData character, StatUpgradeOverview overview) {
+    final saved = _upgradeTargets[character.id];
+    if (saved == freeUpgradeFloor ||
+        (saved == customGoalFloor && _customUpgradeTargets.containsKey(character.id)) ||
+        overview.availableGoalFloors().contains(saved)) {
+      return saved!;
+    }
+    return overview.defaultGoalFloor();
+  }
+
+  StatTarget? customUpgradeTarget(CharacterData character) =>
+      _customUpgradeTargets[character.id];
+
+  void setUpgradeTarget(CharacterData character, int floor) {
+    if (!floorStatTargets.containsKey(floor) && floor != freeUpgradeFloor &&
+        (floor != customGoalFloor || !_customUpgradeTargets.containsKey(character.id))) {
+      return;
+    }
+    _upgradeTargets[character.id] = floor;
+    _saveUpgradeTargets();
+  }
+
+  void setCustomUpgradeTarget(CharacterData character, StatTarget target) {
+    if (target.spirit <= 0 || target.stamina <= 0) return;
+    _customUpgradeTargets[character.id] = target;
+    _upgradeTargets[character.id] = customGoalFloor;
+    _saveUpgradeTargets();
+  }
+
+  void _saveUpgradeTargets() {
+    final prefs = _prefs;
+    if (prefs != null) {
+      final data = {
+        for (final entry in _upgradeTargets.entries)
+          entry.key: _customUpgradeTargets.containsKey(entry.key)
+              ? {'floor': entry.value,
+                  'spirit': _customUpgradeTargets[entry.key]!.spirit,
+                  'stamina': _customUpgradeTargets[entry.key]!.stamina}
+              : entry.value,
+      };
+      unawaited(prefs.setString(upgradeTargetCacheKey, jsonEncode(data)));
+    }
+    notifyListeners();
+  }
+
   static const jx3boxIconCacheKey = 'jx3box_icon_catalog_v1';
   Jx3boxIconCatalog jx3boxIcons = Jx3boxIconCatalog();
   final Jx3boxIconService _jx3boxIconService = Jx3boxIconService();
@@ -750,6 +917,41 @@ class SkillStore extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
+    try {
+      final cached = _prefs!.getString(weeklyBossCacheKey);
+      if (cached != null) {
+        final data = jsonDecode(cached) as Map<String, dynamic>;
+        _weeklyBossSchedule = WeeklyBossSchedule.fromJson(data);
+        if (data['completedWeek'] == _weeklyBossSchedule!.week) {
+          _weeklyBossCompletedWeek = _weeklyBossSchedule!.week;
+        }
+      }
+    } catch (_) {}
+    try {
+      final cached = _prefs!.getString(upgradeTargetCacheKey);
+      if (cached != null) {
+        final data = jsonDecode(cached);
+        if (data is Map) {
+          for (final entry in data.entries) {
+            if (entry.key is! String) continue;
+            final id = entry.key as String;
+            final value = entry.value;
+            final floor = value is Map ? value['floor'] : value;
+            if (value is Map) {
+              final spirit = value['spirit'], stamina = value['stamina'];
+              if (spirit is int && spirit > 0 && stamina is int && stamina > 0) {
+                _customUpgradeTargets[id] = (spirit: spirit, stamina: stamina);
+              }
+            }
+            if (floor is int && (floorStatTargets.containsKey(floor) ||
+                floor == freeUpgradeFloor ||
+                (floor == customGoalFloor && _customUpgradeTargets.containsKey(id)))) {
+              _upgradeTargets[id] = floor;
+            }
+          }
+        }
+      }
+    } catch (_) {}
     try {
       final cachedIcons = _prefs!.getString(jx3boxIconCacheKey);
       if (cachedIcons != null) {
@@ -1764,6 +1966,8 @@ class SkillStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _weeklyBossRefreshTimer?.cancel();
+    _weeklyBossLifecycle?.dispose();
     _autoSyncTimer?.cancel();
     _remoteCheckTimer?.cancel();
     _backupCheckRetryTimer?.cancel();
@@ -1967,11 +2171,16 @@ class SkillStore extends ChangeNotifier {
     return _rankForCharacter(character, boss);
   }
 
-  int _rankForCharacter(CharacterData character, Boss boss) {
+  int _rankForCharacter(CharacterData character, Boss boss) =>
+      _rankForLevels(boss, character.gender,
+          (skill) => character.levels[skill.id] ?? 0);
+
+  int _rankForLevels(
+      Boss boss, String gender, int Function(Skill) levelFor) {
     int? minimum;
     for (final skill in boss.skills) {
-      if (!skillAppliesToGender(skill, character.gender)) continue;
-      final rank = character.levels[skill.id] ?? 0;
+      if (!skillAppliesToGender(skill, gender)) continue;
+      final rank = levelFor(skill);
       if (rank < 1) return 0;
       if (minimum == null || rank < minimum) minimum = rank;
     }
@@ -1989,13 +2198,19 @@ class SkillStore extends ChangeNotifier {
   double stat(String characterId, bool spirit) {
     final character = _findCharacter(characterId);
     if (character == null) return 0;
+    return statForLevels(character.gender,
+        (skill) => character.levels[skill.id] ?? 0, spirit);
+  }
+
+  double statForLevels(
+      String gender, int Function(Skill) levelFor, bool spirit) {
     var result = baseCharacterStat;
     for (final boss in bosses) {
-      final current = _rankForCharacter(character, boss);
-      final base = bossStatForGender(boss, character.gender, spirit);
+      final current = _rankForLevels(boss, gender, levelFor);
+      final base = bossStatForGender(boss, gender, spirit);
       result += base * _multiplier(current);
     }
-    return result + thresholdBonus(characterId);
+    return result + thresholdBonusForLevels(gender, levelFor);
   }
 
   double computedBaseStat(String characterId, bool spirit) => baseCharacterStat;
@@ -2028,8 +2243,10 @@ class SkillStore extends ChangeNotifier {
               for (final skill in boss.skills)
                 if (skillAppliesToGender(skill, character.gender))
                   AdviceSkill(skill.id, skillNameForGender(skill, character.gender),
-                      character.levels[skill.id] ?? 0),
+                      character.levels[skill.id] ?? 0,
+                      tradable: skill.tradable || purpleSkills.contains(skill.name)),
             ],
+            weeklyFloors: weeklyBossSchedule?.floorsFor(boss.name),
           ),
       ], statRules, maxSkillRank);
 
@@ -2417,7 +2634,7 @@ class SkillStore extends ChangeNotifier {
             (skillLevelsByName[skillNameForGender(skill, gender)] ??
                     skillLevelsByName[skill.name] ??
                     initialSkillLevel)
-                .clamp(1, maxSkillRank)
+                .clamp(0, maxSkillRank)
                 .toInt();
       }
     characters.add(character);
@@ -2447,9 +2664,12 @@ class SkillStore extends ChangeNotifier {
         final importedLevel =
             data.skillLevels[skillNameForGender(skill, data.gender)] ??
                 data.skillLevels[skill.name];
-        character.levels[skill.id] =
-            (importedLevel ?? 1).clamp(1, maxSkillRank).toInt();
-        if (importedLevel != null) matched++;
+        character.levels[skill.id] = (importedLevel ??
+                character.levels[skill.id] ??
+                (isNewSeasonBoss(boss.name) ? 0 : 1))
+            .clamp(0, maxSkillRank).toInt();
+        if (importedLevel != null &&
+            skillAppliesToGender(skill, data.gender)) matched++;
       }
     }
     if (!characters.contains(character)) characters.add(character);
@@ -2479,7 +2699,7 @@ class SkillStore extends ChangeNotifier {
       for (final skill in boss.skills) {
         final level = skillLevelsByName[skill.name];
         if (level != null) {
-          character.levels[skill.id] = level.clamp(1, maxSkillRank).toInt();
+          character.levels[skill.id] = level.clamp(0, maxSkillRank).toInt();
         }
       }
     }
@@ -2621,20 +2841,30 @@ class _BattleSkillsAppState extends State<BattleSkillsApp> {
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 11)),
             filledButtonTheme: FilledButtonThemeData(
                 style: FilledButton.styleFrom(
-                    backgroundColor: teal,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)))),
+                    backgroundColor: selectedSurface,
+                    foregroundColor: teal,
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    elevation: 0,
+                    overlayColor: Colors.transparent,
+                    animationDuration: Duration.zero,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)))),
             outlinedButtonTheme: OutlinedButtonThemeData(
                 style: OutlinedButton.styleFrom(
                     foregroundColor: ink,
                     side: const BorderSide(color: line),
-                    minimumSize: const Size(0, 36),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)))),
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    overlayColor: Colors.transparent,
+                    animationDuration: Duration.zero,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)))),
             textButtonTheme: TextButtonThemeData(
                 style: TextButton.styleFrom(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)))),
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    overlayColor: Colors.transparent,
+                    animationDuration: Duration.zero,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)))),
             visualDensity: VisualDensity.compact,
             dividerTheme:
                 const DividerThemeData(color: line, space: 1, thickness: 1),
@@ -2642,7 +2872,11 @@ class _BattleSkillsAppState extends State<BattleSkillsApp> {
                 CheckboxThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)), side: const BorderSide(color: teal, width: 1.5), fillColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? teal : Colors.transparent), checkColor: const WidgetStatePropertyAll<Color>(Colors.white)),
             appBarTheme: const AppBarTheme(centerTitle: false, titleSpacing: 24, backgroundColor: Colors.white, surfaceTintColor: Colors.transparent),
             navigationBarTheme: const NavigationBarThemeData(height: 62, labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 11, fontWeight: FontWeight.w600)), indicatorColor: Color(0xffe5f3ed)),
-            chipTheme: ChipThemeData(backgroundColor: softSurface, side: const BorderSide(color: line), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: ink)),
+            chipTheme: ChipThemeData(backgroundColor: Colors.transparent,
+                selectedColor: selectedSurface, side: const BorderSide(color: line),
+                elevation: 0, pressElevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+                labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: ink)),
             popupMenuTheme: PopupMenuThemeData(color: Colors.white, elevation: 3, shadowColor: const Color(0x1a222831), surfaceTintColor: Colors.transparent, textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: ink), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: line))),
             dialogTheme: DialogThemeData(backgroundColor: Colors.white, elevation: 4, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: line)), titleTextStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: ink), contentTextStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: ink)),
             cardColor: Colors.white),
@@ -4090,21 +4324,34 @@ class _HomePageState extends State<HomePage> {
             ]);
           }),
           const SizedBox(height: 10),
-          _FilterActions(
-            onApply: () => setState(_results.clear),
-            onReset: () => setState(() {
-              cdFilter = schoolFilter = positionFilter = '全部'; _results.clear();
-            })),
+          Row(
+            children: [
+              Expanded(child: _FilterActions(
+                onApply: () => setState(_results.clear),
+                onReset: () => setState(() {
+                  cdFilter = schoolFilter = positionFilter = '全部';
+                  _results.clear();
+                }))),
+              TextButton.icon(
+                onPressed: () => showCharacterDialog(context, store),
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('添加角色'),
+                style: TextButton.styleFrom(
+                    foregroundColor: teal,
+                    padding: const EdgeInsets.symmetric(horizontal: 8)),
+              ),
+            ],
+          ),
           CharacterSwitcher(store: store, characters: visibleCharacters),
           const SizedBox(height: 14),
-          CardShell(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
               child: Row(children: [
             if (character != null)
-              MindAvatar(character: character, radius: 21, showCompletion: false)
+              MindAvatar(character: character, radius: 15, showCompletion: false)
             else
               const Icon(Icons.person_outline, color: muted, size: 28),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             Expanded(
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -4112,7 +4359,7 @@ class _HomePageState extends State<HomePage> {
                   const Text('角色概览',
                       style: TextStyle(
                           color: ink,
-                          fontSize: 15,
+                          fontSize: 14,
                           fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
                   Text(
@@ -4134,7 +4381,7 @@ class _HomePageState extends State<HomePage> {
                         color: teal, fontWeight: FontWeight.w600, fontSize: 12))
               ])
           ])),
-          const SizedBox(height: 18),
+          const SizedBox(height: 8),
           if (character != null) ...[
             LayoutBuilder(builder: (context, constraints) {
               final allSkills = store.bosses
@@ -4150,24 +4397,27 @@ class _HomePageState extends State<HomePage> {
               final firstRow = [
                 MetricCard(
                     width: double.infinity,
-                    height: 120,
+                    height: 64,
+                    flat: true,
                     label: '精神值',
                     value: formatNumber(store.stat(character.id, true)),
                     accent: teal,
                     icon: Icons.bolt),
                 MetricCard(
                     width: double.infinity,
-                    height: 120,
+                    height: 64,
+                    flat: true,
                     label: '耐力值',
                     value: formatNumber(store.stat(character.id, false)),
                     accent: staminaAccent,
                     icon: Icons.shield_outlined),
-                HomeBookNeeds(store: store, character: character, height: 120)
+                HomeBookNeeds(store: store, character: character, height: 64, flat: true)
               ];
               final secondRow = [
                 MetricCard(
                     width: double.infinity,
-                    height: 120,
+                    height: 56,
+                    flat: true,
                     label: '重要技能收集进度',
                     value:
                         '${completed(store.importantSkills)}/${store.importantSkills.length}',
@@ -4176,7 +4426,8 @@ class _HomePageState extends State<HomePage> {
                     onTap: () => store.openSkillPage(1, character.id)),
                 MetricCard(
                     width: double.infinity,
-                    height: 120,
+                    height: 56,
+                    flat: true,
                     label: '可交易技能收集进度',
                     value:
                         '${completed(store.purpleSkills)}/${store.purpleSkills.length}',
@@ -4185,7 +4436,8 @@ class _HomePageState extends State<HomePage> {
                     onTap: () => store.openSkillPage(2, character.id)),
                 MetricCard(
                     width: double.infinity,
-                    height: 120,
+                    height: 56,
+                    flat: true,
                     label: '现有技能收集进度',
                     value:
                         '${allSkills.where((skill) => store.level(character.id, skill.id) >= store.maxSkillRank).length}/${allSkills.length}',
@@ -4193,29 +4445,48 @@ class _HomePageState extends State<HomePage> {
                     icon: Icons.menu_book_outlined,
                     onTap: () => store.openSkillPage(3, character.id))
               ];
-              return Column(children: [
-                _equalCardRow(firstRow, constraints.maxWidth),
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Divider(height: 1),
+                _homeMetricRow(firstRow, constraints.maxWidth),
                 const Padding(
-                    padding: EdgeInsets.only(top: 6),
+                    padding: EdgeInsets.only(left: 8, top: 2, bottom: 10),
                     child: Text(collectionBonusEstimateMessage,
                         style: TextStyle(color: muted, fontSize: 11))),
-                const SizedBox(height: 12),
-                _equalCardRow(secondRow, constraints.maxWidth)
+                const Divider(height: 1),
+                const SizedBox(height: 10),
+                const Text('技能收集进度', style: TextStyle(
+                    color: ink, fontSize: 14, fontWeight: FontWeight.w600)),
+                _homeMetricRow(secondRow, constraints.maxWidth),
               ]);
             }),
             const SizedBox(height: 14),
-            StatUpgradePanel(
-                key: ValueKey(character.id),
-                overview: store.upgradeOverview(character)),
+            Builder(builder: (context) {
+              final overview = store.upgradeOverview(character);
+              return StatUpgradePanel(
+                  key: ValueKey(character.id),
+                  overview: overview,
+                  targetFloor: store.upgradeTargetFloor(character, overview),
+                  onTargetChanged: (floor) => store.setUpgradeTarget(character, floor),
+                  customTarget: store.customUpgradeTarget(character),
+                  onCustomTargetChanged: (target) =>
+                      store.setCustomUpgradeTarget(character, target),
+                  weeklySchedule: store.weeklyBossSchedule,
+                  weeklyBusy: store.weeklyBossesBusy,
+                  weeklyError: store.weeklyBossesError,
+                  weeklyNextRefreshAt: store.weeklyBossNextRefreshAt,
+                  onRefreshWeekly: () => unawaited(store.refreshWeeklyBosses()));
+            }),
             const SizedBox(height: 2),
           ]
         ]));
   }
 
-  Widget _syncStatusBar(BuildContext context) => CardShell(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+  Widget _syncStatusBar(BuildContext context) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+      decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: line))),
       child: Row(children: [
-        const Icon(Icons.cloud_sync_outlined, color: teal, size: 22),
+        const Icon(Icons.cloud_sync_outlined, color: teal, size: 18),
         const SizedBox(width: 10),
         const Text('同步状态',
             style: TextStyle(color: muted, fontWeight: FontWeight.w600)),
@@ -4265,9 +4536,93 @@ class _HomePageState extends State<HomePage> {
       ]));
 }
 
+Widget _homeMetricRow(List<Widget> cells, double width) {
+  final columns = width < 300 ? 1 : width < 560 ? 2 : 3;
+  return Column(children: [
+    for (var start = 0; start < cells.length; start += columns) ...[
+      if (start > 0) const SizedBox(height: 4),
+      Row(children: [
+        for (var i = start; i < math.min(start + columns, cells.length); i++) ...[
+          if (i > start) Container(width: 1, height: 34, color: line),
+          Expanded(child: cells[i]),
+        ],
+      ]),
+    ],
+  ]);
+}
+
+class _CustomStatTargetDialog extends StatefulWidget {
+  const _CustomStatTargetDialog({required this.initial});
+  final StatTarget initial;
+
+  @override
+  State<_CustomStatTargetDialog> createState() => _CustomStatTargetDialogState();
+}
+
+class _CustomStatTargetDialogState extends State<_CustomStatTargetDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final _spirit = TextEditingController(text: '${widget.initial.spirit}');
+  late final _stamina = TextEditingController(text: '${widget.initial.stamina}');
+
+  @override
+  void dispose() {
+    _spirit.dispose();
+    _stamina.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.pop(context, (spirit: int.parse(_spirit.text),
+        stamina: int.parse(_stamina.text)));
+  }
+
+  Widget _field(TextEditingController controller, String label) => TextFormField(
+      controller: controller,
+      decoration: InputDecoration(labelText: label),
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      validator: (value) {
+        final parsed = int.tryParse(value ?? '');
+        return parsed == null || parsed <= 0 ? '请输入大于 0 的整数' : null;
+      },
+      onFieldSubmitted: (_) => _save());
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+      title: const Text('自定义精耐目标'),
+      content: SizedBox(
+        width: 280,
+        child: Form(key: _formKey, child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _field(_spirit, '目标精神'),
+            const SizedBox(height: 12),
+            _field(_stamina, '目标耐力'),
+          ],
+        )),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(onPressed: _save, child: const Text('确定')),
+      ]);
+}
+
 class StatUpgradePanel extends StatefulWidget {
-  const StatUpgradePanel({required this.overview, super.key});
+  const StatUpgradePanel({required this.overview, required this.targetFloor,
+      required this.onTargetChanged, this.customTarget,
+      required this.onCustomTargetChanged, this.weeklySchedule, this.weeklyBusy = false,
+      this.weeklyError, this.weeklyNextRefreshAt, this.onRefreshWeekly, super.key});
   final StatUpgradeOverview overview;
+  final int targetFloor;
+  final ValueChanged<int> onTargetChanged;
+  final StatTarget? customTarget;
+  final ValueChanged<StatTarget> onCustomTargetChanged;
+  final WeeklyBossSchedule? weeklySchedule;
+  final bool weeklyBusy;
+  final String? weeklyError;
+  final DateTime? weeklyNextRefreshAt;
+  final VoidCallback? onRefreshWeekly;
 
   @override
   State<StatUpgradePanel> createState() => _StatUpgradePanelState();
@@ -4276,111 +4631,270 @@ class StatUpgradePanel extends StatefulWidget {
 class _StatUpgradePanelState extends State<StatUpgradePanel> {
   int visibleLimit = 6;
   final expanded = <String>{};
+  StatUpgradeOverview? _computedOverview;
+  int? _computedFloor;
+  StatTarget? _computedTarget;
+  List<UpgradeAdvice> _suggestions = [];
+  List<TargetUpgradePlan> _plans = [];
+
+  StatTarget? get _target {
+    if (widget.targetFloor == customGoalFloor) return widget.customTarget;
+    final value = floorStatTargets[widget.targetFloor];
+    return value == null ? null : (spirit: value, stamina: value);
+  }
+
+  void _computeIfNeeded() {
+    final target = _target;
+    if (identical(_computedOverview, widget.overview) &&
+        _computedFloor == widget.targetFloor &&
+        _computedTarget == target) return;
+    _computedOverview = widget.overview;
+    _computedFloor = widget.targetFloor;
+    _computedTarget = target;
+    _suggestions = widget.overview.suggestions();
+    _plans = target == null ? [] : widget.overview.targetPlansFor(target);
+  }
+
+  Future<void> _editCustomTarget() async {
+    final initial = widget.customTarget ?? _target ??
+        (spirit: widget.overview.currentStat(true).ceil(),
+         stamina: widget.overview.currentStat(false).ceil());
+    final result = await showDialog<StatTarget>(
+      context: context,
+      builder: (context) => _CustomStatTargetDialog(initial: initial),
+    );
+    if (!mounted || result == null) return;
+    setState(() { expanded.clear(); visibleLimit = 6; });
+    widget.onCustomTargetChanged(result);
+  }
+
+  String _weeklyStatus() {
+    if (widget.weeklyBusy) return '正在更新本周首领…';
+    final schedule = widget.weeklySchedule;
+    if (schedule != null) {
+      return '本周挑战路线 · ${schedule.week} 起'
+          '${widget.weeklyError == null ? '' : ' · 使用本周缓存'}';
+    }
+    final next = widget.weeklyNextRefreshAt;
+    if (next == null) return '本周首领未同步，暂不按上班状态区分';
+    final now = DateTime.now();
+    if (now.isBefore(chinaWeeklyBossRefreshAt(now))) {
+      return '本周首领待更新 · 周一 11:00 自动刷新';
+    }
+    final china = next.toUtc().add(const Duration(hours: 8));
+    final hour = china.hour.toString().padLeft(2, '0');
+    final minute = china.minute.toString().padLeft(2, '0');
+    return widget.weeklyError != null
+        ? '本周首领未同步 · $hour:$minute（北京时间）重试'
+        : '本周首领待更新，暂不按上班状态区分';
+  }
 
   @override
   Widget build(BuildContext context) {
     final overview = widget.overview;
-    final suggestions = overview.suggestions();
-    final ranks = [for (var r = 11; r <= 13; r++) r];
+    _computeIfNeeded();
+    final suggestions = _suggestions;
+    final target = _target;
+    final spirit = overview.currentStat(true);
+    final stamina = overview.currentStat(false);
+    final spiritGap = target == null ? 0.0 : math.max(0.0, target.spirit - spirit);
+    final staminaGap = target == null ? 0.0 : math.max(0.0, target.stamina - stamina);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      CardShell(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('高重技能数量',
-              style: TextStyle(color: ink, fontSize: 15,
-                  fontWeight: FontWeight.w600)),
-          const SizedBox(height: 12),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (final rank in ranks) ...[
-              if (rank != ranks.first)
-                Container(width: 1, height: 52, color: line,
-                    margin: const EdgeInsets.symmetric(horizontal: 10)),
-              Expanded(child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('$rank 重',
-                      style: const TextStyle(color: muted, fontSize: 12)),
-                  const SizedBox(height: 4),
-                  Text('${overview.exactCount(rank)} 项',
-                      style: const TextStyle(color: ink, fontSize: 20,
-                          fontWeight: FontWeight.w600)),
-                  if (rank < 13)
-                    Text('及以上 ${overview.atLeastCount(rank)} 项',
-                        style: const TextStyle(color: muted, fontSize: 11)),
-                  if (rank == 13 && overview.maxRank > 13)
-                    Text('及以上 ${overview.atLeastCount(rank)} 项',
-                        style: const TextStyle(color: muted, fontSize: 11)),
-                ],
-              )),
-            ]
-          ]),
-        ]),
-      ),
+      const Divider(height: 1),
+      const SizedBox(height: 10),
+      const Text('高重技能数量',
+          style: TextStyle(color: ink, fontSize: 14, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 8),
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        for (var rank = 11; rank <= 13; rank++) ...[
+          if (rank != 11) Container(width: 1, height: 50, color: line),
+          Expanded(child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('$rank 重', style: const TextStyle(color: muted, fontSize: 12)),
+              const SizedBox(height: 4),
+              Text('${overview.exactCount(rank)} 项',
+                  style: const TextStyle(color: ink, fontSize: 20,
+                      fontWeight: FontWeight.w600)),
+              if (rank < 13 || overview.maxRank > 13)
+                Text('及以上 ${overview.atLeastCount(rank)} 项',
+                    style: const TextStyle(color: muted, fontSize: 11)),
+            ]),
+          )),
+        ],
+      ]),
       const SizedBox(height: 12),
-      CardShell(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('精耐提升建议',
-              style: TextStyle(color: ink, fontSize: 15,
-                  fontWeight: FontWeight.w600)),
-          const SizedBox(height: 5),
-          const Text('按缺少技能数、需提升重数、预计收益排序。每项独立估算，收益不可直接相加。',
-              style: TextStyle(color: muted, fontSize: 12)),
-          const SizedBox(height: 10),
-          if (suggestions.isEmpty)
-            const Padding(padding: EdgeInsets.symmetric(vertical: 12),
-                child: Text('当前没有可计算的精耐提升目标',
-                    style: TextStyle(color: muted, fontSize: 13))),
-          for (final advice in suggestions.take(visibleLimit)) ...[
-            const Divider(height: 1, color: line),
-            _adviceRow(advice),
-          ],
-          if (suggestions.length > visibleLimit)
-            Align(alignment: Alignment.center,
-                child: TextButton(
-                    onPressed: () => setState(() => visibleLimit += 10),
-                    child: Text('显示更多（剩余 ${suggestions.length - visibleLimit} 项）'))),
-          if (suggestions.isNotEmpty)
-            const Text('技能数不等于实际通本数；12 重及以上的材料消耗暂不估算。',
-                style: TextStyle(color: muted, fontSize: 11)),
-        ]),
+      const Divider(height: 1),
+      const SizedBox(height: 10),
+      const Text('精耐提升建议',
+          style: TextStyle(color: ink, fontSize: 14, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 4),
+      _ViewTabs<int>(
+        segments: [
+          for (final floor in overview.availableGoalFloors())
+            ButtonSegment(value: floor,
+                label: Text('$floor 层 · ${formatNumber(floorStatTargets[floor]!)}')),
+          const ButtonSegment(value: customGoalFloor, label: Text('自定义')),
+          const ButtonSegment(value: freeUpgradeFloor, label: Text('自由提升')),
+        ],
+        selected: {widget.targetFloor},
+        onSelectionChanged: (selection) {
+          final floor = selection.first;
+          if (floor == customGoalFloor) {
+            unawaited(_editCustomTarget());
+            return;
+          }
+          setState(() { expanded.clear(); visibleLimit = 6; });
+          widget.onTargetChanged(floor);
+        },
       ),
+      const SizedBox(height: 8),
+      if (target != null)
+      Wrap(spacing: 16, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        Text(target.spirit == target.stamina
+                ? '目标：精神、耐力各 ${formatNumber(target.spirit)}'
+                : '目标：精神 ${formatNumber(target.spirit)} · 耐力 ${formatNumber(target.stamina)}',
+            style: const TextStyle(color: ink, fontSize: 12,
+                fontWeight: FontWeight.w600)),
+        Text(spiritGap == 0 ? '精神已达标' : '精神还差 ${formatNumber(spiritGap.ceil())}',
+            style: TextStyle(color: spiritGap == 0 ? teal : muted, fontSize: 12)),
+        Text(staminaGap == 0 ? '耐力已达标' : '耐力还差 ${formatNumber(staminaGap.ceil())}',
+            style: TextStyle(color: staminaGap == 0 ? teal : muted, fontSize: 12)),
+        if (widget.targetFloor == customGoalFloor)
+          TextButton(onPressed: _editCustomTarget, child: const Text('修改目标', style: TextStyle(fontSize: 11))),
+      ]),
+      Wrap(spacing: 8, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+        Text(_weeklyStatus(),
+            style: const TextStyle(color: muted, fontSize: 11)),
+        TextButton(
+            onPressed: widget.weeklyBusy ? null : widget.onRefreshWeekly,
+            child: const Text('刷新首领', style: TextStyle(fontSize: 11))),
+        TextButton(
+            onPressed: () => launchUrl(Uri.parse('https://www.jx3box.com/fb/baizhan?tab=map'),
+                mode: LaunchMode.externalApplication),
+            child: const Text('魔盒地图', style: TextStyle(fontSize: 11))),
+      ]),
+      if (target != null && spiritGap == 0 && staminaGap == 0)
+        const Padding(padding: EdgeInsets.symmetric(vertical: 6),
+            child: Text('已满足精耐目标',
+                style: TextStyle(color: teal, fontSize: 13, fontWeight: FontWeight.w600)))
+      else if (target != null) ...[
+        const Text('达标方案',
+            style: TextStyle(color: ink, fontSize: 13, fontWeight: FontWeight.w600)),
+        const Text('按当前技能推算；紫书／本周首领优先与少升重备选均为估算方案，并非全局最优。',
+            style: TextStyle(color: muted, fontSize: 11)),
+        const SizedBox(height: 6),
+        if (_plans.isEmpty)
+          const Text('当前规则下暂无可计算的达标方案', style: TextStyle(color: muted, fontSize: 12)),
+        for (final plan in _plans) ...[
+          const Divider(height: 1, color: line),
+          _adviceRow(plan.upgrade, targetPlan: plan),
+        ],
+      ],
+      const Divider(height: 1),
+      const SizedBox(height: 8),
+      const Text('单项提升建议',
+          style: TextStyle(color: ink, fontSize: 13, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 4),
+      const Text('可交易紫书优先，其次本周上班，再按缺少技能、升重数排序。单项收益不可直接相加。',
+          style: TextStyle(color: muted, fontSize: 11)),
+      const SizedBox(height: 6),
+      if (suggestions.isEmpty)
+        const Padding(padding: EdgeInsets.symmetric(vertical: 10),
+            child: Text('当前没有可计算的精耐提升目标',
+                style: TextStyle(color: muted, fontSize: 13))),
+      for (final advice in suggestions.take(visibleLimit)) ...[
+        const Divider(height: 1, color: line),
+        _adviceRow(advice),
+      ],
+      if (suggestions.length > visibleLimit)
+        Align(alignment: Alignment.centerRight,
+            child: TextButton(
+                onPressed: () => setState(() => visibleLimit += 10),
+                child: Text('显示更多（剩余 ${suggestions.length - visibleLimit} 项）'))),
+      if (suggestions.isNotEmpty)
+        const Text('技能数不等于实际通本数；12 重及以上的材料消耗暂不估算。',
+            style: TextStyle(color: muted, fontSize: 11)),
     ]);
   }
 
-  Widget _adviceRow(UpgradeAdvice advice) {
-    final key = advice.steps.map((s) => '${s.skill.id}:${s.target}').join('|');
+  Widget _adviceRow(UpgradeAdvice advice, {TargetUpgradePlan? targetPlan}) {
+    final key = '${targetPlan?.label ?? 'single'}|' +
+        advice.steps.map((s) => '${s.skill.id}:${s.target}').join('|');
     final showAll = expanded.contains(key);
-    final steps = showAll ? advice.steps : advice.steps.take(3);
+    final orderedSteps = [...advice.steps]..sort((a, b) {
+      final source = a.sourceTier.compareTo(b.sourceTier);
+      return source != 0 ? source :
+          (a.target - a.skill.rank).compareTo(b.target - b.skill.rank);
+    });
+    final steps = showAll ? orderedSteps : orderedSteps.take(3);
     final books = advice.trainingBooks;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        for (final goal in advice.goals)
-          Text(goal, style: const TextStyle(color: ink, fontSize: 13,
+    final gains = Wrap(spacing: 14, runSpacing: 3, children: [
+      Text('精神 +${formatNumber(advice.spirit)}',
+          style: const TextStyle(color: teal, fontSize: 13,
               fontWeight: FontWeight.w600)),
-        const SizedBox(height: 5),
-        Wrap(spacing: 12, runSpacing: 4, children: [
-          Text('差 ${advice.steps.length} 项技能 · 共升 ${advice.rankSteps} 重',
-              style: const TextStyle(color: muted, fontSize: 12)),
-          Text('精神 +${formatNumber(advice.spirit)}',
-              style: const TextStyle(color: teal, fontSize: 13,
-                  fontWeight: FontWeight.w600)),
-          Text('耐力 +${formatNumber(advice.stamina)}',
-              style: const TextStyle(color: staminaAccent, fontSize: 13,
-                  fontWeight: FontWeight.w600)),
-        ]),
-        if (books != null) ...[
-          const SizedBox(height: 4),
-          Text('使用通本·详解需 $books 本',
-              style: const TextStyle(color: muted, fontSize: 12)),
-        ],
-        const SizedBox(height: 8),
+      Text('耐力 +${formatNumber(advice.stamina)}',
+          style: const TextStyle(color: staminaAccent, fontSize: 13,
+              fontWeight: FontWeight.w600)),
+    ]);
+    final goals = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (final goal in advice.goals)
+        Text(goal, style: const TextStyle(color: ink, fontSize: 13,
+            fontWeight: FontWeight.w600)),
+      const SizedBox(height: 4),
+      Text('差 ${advice.steps.length} 项技能 · 共升 ${advice.rankSteps} 重'
+          '${books == null ? '' : ' · 通本·详解 $books 本'}',
+          style: const TextStyle(color: muted, fontSize: 12)),
+      Wrap(spacing: 10, runSpacing: 3, children: [
+        if (advice.tradableCount > 0)
+          Text('可交易紫书 ${advice.tradableCount} 项',
+              style: const TextStyle(color: purple, fontSize: 11)),
+        if (advice.weeklyCount > 0)
+          Text('本周上班非交易 ${advice.weeklyCount} 项',
+              style: const TextStyle(color: teal, fontSize: 11)),
+        if (targetPlan != null && advice.steps.length > advice.tradableCount + advice.weeklyCount)
+          Text('其余 ${advice.steps.length - advice.tradableCount - advice.weeklyCount} 项',
+              style: const TextStyle(color: muted, fontSize: 11)),
+      ]),
+      if (targetPlan != null)
+        Text('预计精神 ${formatNumber(targetPlan.resultingSpirit)} · 耐力 ${formatNumber(targetPlan.resultingStamina)}'
+            ' · ${targetPlan.reached ? '双项达标' : '仍未达标'}',
+            style: TextStyle(color: targetPlan.reached ? teal : muted, fontSize: 12,
+                fontWeight: FontWeight.w500)),
+    ]);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth < 530) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.start,
+                children: [goals, const SizedBox(height: 5), gains]);
+          }
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: goals), const SizedBox(width: 12), gains,
+          ]);
+        }),
+        const SizedBox(height: 6),
         for (final step in steps)
           Padding(padding: const EdgeInsets.only(bottom: 4),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Expanded(child: Text('${step.boss.name} · ${step.skill.name}',
-                  style: const TextStyle(color: ink, fontSize: 12))),
+              Expanded(child: Text.rich(TextSpan(
+                style: const TextStyle(color: ink, fontSize: 12),
+                children: [
+                  TextSpan(text: '${step.boss.name} · '),
+                  TextSpan(text: step.skill.name, style: TextStyle(
+                      color: step.skill.tradable ? purple : ink,
+                      fontWeight: step.skill.tradable ? FontWeight.w600 : FontWeight.w400)),
+                  if (step.skill.tradable)
+                    const TextSpan(text: ' · 可交易', style: TextStyle(color: purple, fontSize: 11)),
+                  if (step.boss.onDuty)
+                    TextSpan(text: ' · 本周 ${step.boss.weeklyFloors!.join('、')} 层',
+                        style: const TextStyle(color: teal, fontSize: 11))
+                  else if (step.boss.weeklyFloors != null && !step.skill.tradable)
+                    const TextSpan(text: ' · 非本周', style: TextStyle(color: muted, fontSize: 11)),
+                ],
+              ))),
               const SizedBox(width: 8),
               Text('${step.skill.rank} → ${step.target} 重',
                   style: const TextStyle(color: muted, fontSize: 12)),
@@ -4613,14 +5127,36 @@ class HomeBookNeeds extends StatelessWidget {
       {required this.store,
       required this.character,
       this.height = 120,
+      this.flat = false,
       super.key});
   final SkillStore store;
   final CharacterData character;
   final double height;
+  final bool flat;
 
   @override
   Widget build(BuildContext context) {
     final needs = store.bookNeeds(character.id);
+    if (flat) {
+      return SizedBox(height: height, width: double.infinity,
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Tooltip(
+                message: '0–8重直接升9重：1本；9升10重：2本；10升11重：5本。',
+                child: Text('通本需求 · 至${trainingBookTargetRank}重',
+                    style: TextStyle(color: muted, fontSize: 12))),
+              const SizedBox(height: 3),
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text('${formatNumber(needs)} 本',
+                      style: const TextStyle(color: ink, fontSize: 20,
+                          fontWeight: FontWeight.w600)))),
+              const Text(trainingBookName, maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: muted, fontSize: 11)),
+            ])));
+    }
     return SizedBox(
         width: double.infinity,
         height: height,
@@ -4773,6 +5309,7 @@ class CharacterSwitcher extends StatefulWidget {
 }
 
 class _CharacterSwitcherState extends State<CharacterSwitcher> {
+  static const double _itemGap = 8;
   final ScrollController _controller = ScrollController();
   String? _lastScrollTarget;
 
@@ -4802,13 +5339,13 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
         minds?.length == 1 ? character.school : character.mind;
     final subtitle = '$characterLabel · ${character.swapPoints}';
     return math.max(
-        166.0,
+        128.0,
         math.max(
                 _singleLineTextWidth(context, character.name,
-                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                 _singleLineTextWidth(
                     context, subtitle, const TextStyle(fontSize: 11))) +
-            70);
+            52);
   }
 
   void _ensureSelectedCharacterVisible(
@@ -4828,7 +5365,7 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
       }
       var targetStart = 0.0;
       for (var index = 0; index < selectedIndex; index++) {
-        targetStart += _characterWidth(context, characters[index]) + 10;
+        targetStart += _characterWidth(context, characters[index]) + _itemGap;
       }
       final targetEnd =
           targetStart + _characterWidth(context, characters[selectedIndex]);
@@ -4850,40 +5387,24 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
   Widget build(BuildContext context) {
     final visibleCharacters =
         widget.characters ?? widget.store.activeCharacters;
+    if (visibleCharacters.isEmpty) {
+      _lastScrollTarget = null;
+      return const SizedBox.shrink();
+    }
     _ensureSelectedCharacterVisible(context, visibleCharacters);
     return Listener(
         onPointerSignal: _handlePointerSignal,
-        child: SizedBox(
-            height: 82,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: line))),
+          child: SizedBox(
+            height: 54,
             child: ListView.separated(
                 controller: _controller,
                 scrollDirection: Axis.horizontal,
-                itemCount: visibleCharacters.length + 1,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemCount: visibleCharacters.length,
+                separatorBuilder: (_, __) => const SizedBox(width: _itemGap),
                 itemBuilder: (context, index) {
-                  if (index == visibleCharacters.length) {
-                    return InkWell(
-                        onTap: () => showCharacterDialog(context, widget.store),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                            width: 128,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            decoration: BoxDecoration(
-                                color: Colors.white,
-                                border: Border.all(color: line),
-                                borderRadius: BorderRadius.circular(10)),
-                            child: const Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.add, color: teal, size: 20),
-                                  SizedBox(width: 6),
-                                  Text('添加角色',
-                                      style: TextStyle(
-                                          color: teal,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700))
-                                ])));
-                  }
                   final character = visibleCharacters[index];
                   final active =
                       character.id == widget.store.selectedCharacterId;
@@ -4892,7 +5413,12 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                       minds?.length == 1 ? character.school : character.mind;
                   final subtitle = '$characterLabel · ${character.swapPoints}';
                   final characterWidth = _characterWidth(context, character);
-                  return InkWell(
+                  return Semantics(
+                    selected: active,
+                    button: true,
+                    child: InkWell(
+                      splashFactory: NoSplash.splashFactory,
+                      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
                       onTap: () {
                         // A click inside this list must preserve its scroll position.
                         _lastScrollTarget =
@@ -4902,19 +5428,17 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                       },
                       onDoubleTap: () => showCharacterDialog(
                           context, widget.store, character: character),
-                      borderRadius: BorderRadius.circular(10),
                       child: Container(
+                          key: ValueKey('character-switcher-item-${character.id}'),
                           width: characterWidth,
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                              horizontal: 8, vertical: 6),
                           decoration: BoxDecoration(
-                              color: active
-                                  ? selectedSurface
-                                  : Colors.white,
-                              border: Border.all(color: active ? const Color(0xffb7d7cc) : line),
-                              borderRadius: BorderRadius.circular(10)),
+                              border: Border(bottom: BorderSide(
+                                  color: active ? teal : Colors.transparent,
+                                  width: 2))),
                           child: Row(children: [
-                            MindAvatar(character: character),
+                            MindAvatar(character: character, radius: 14),
                             const SizedBox(width: 8),
                             Expanded(
                                 child: Column(
@@ -4927,16 +5451,18 @@ class _CharacterSwitcherState extends State<CharacterSwitcher> {
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                           color: active ? teal : ink,
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700)),
-                                  const SizedBox(height: 3),
+                                          fontSize: 13,
+                                          fontWeight: active
+                                              ? FontWeight.w600
+                                              : FontWeight.w500)),
+                                  const SizedBox(height: 2),
                                   Text(subtitle,
                                       maxLines: 1,
                                       style: const TextStyle(
                                           color: muted, fontSize: 11))
                                 ]))
-                          ])));
-                })));
+                          ]))));
+                }))));
   }
 }
 
@@ -6078,9 +6604,13 @@ class _SkillSummaryFiltersState extends State<SkillSummaryFilters> {
               selected: onlyIncomplete,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              showCheckmark: false,
+              backgroundColor: Colors.transparent,
               selectedColor: selectedSurface,
-              side: const BorderSide(color: line),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+              side: BorderSide(color: onlyIncomplete ? teal : line),
+              labelStyle: TextStyle(color: onlyIncomplete ? teal : ink, fontSize: 12),
               avatar: const Icon(Icons.pending_actions_outlined, size: 16),
               label: const Text('只看未完成'),
               onSelected: (value) => setState(() => onlyIncomplete = value))
@@ -6872,10 +7402,13 @@ class _AllSkillsPageState extends State<AllSkillsPage> {
                     selected: onlyIncomplete,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.compact,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    showCheckmark: false,
+                    backgroundColor: Colors.transparent,
                     selectedColor: selectedSurface,
-                    side: const BorderSide(color: line),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+                    side: BorderSide(color: onlyIncomplete ? teal : line),
+                    labelStyle: TextStyle(color: onlyIncomplete ? teal : ink, fontSize: 12),
                     avatar:
                         const Icon(Icons.pending_actions_outlined, size: 16),
                     label: const Text('只看未完成'),
@@ -8559,6 +9092,7 @@ class MetricCard extends StatelessWidget {
       this.width,
       this.height,
       this.onTap,
+      this.flat = false,
       super.key});
   final String label, value;
   final Color accent;
@@ -8566,8 +9100,9 @@ class MetricCard extends StatelessWidget {
   final double? width;
   final double? height;
   final VoidCallback? onTap;
+  final bool flat;
   @override
-  Widget build(BuildContext context) => SizedBox(
+  Widget build(BuildContext context) => flat ? _flatMetric() : SizedBox(
       width: width ?? 180,
       height: height,
       child: Material(
@@ -8614,6 +9149,29 @@ class MetricCard extends StatelessWidget {
                             const Icon(Icons.chevron_right, color: muted, size: 16)
                         ])
                       ])))));
+  Widget _flatMetric() => SizedBox(
+      width: width ?? 180,
+      height: height,
+      child: InkWell(
+        onTap: onTap,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: muted, fontSize: 12)),
+            const SizedBox(height: 3),
+            Row(children: [
+              Expanded(child: FittedBox(fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value, style: const TextStyle(
+                      color: ink, fontSize: 20, fontWeight: FontWeight.w600)))),
+              if (onTap != null) const Icon(Icons.chevron_right, size: 15, color: muted),
+            ]),
+          ])),
+      ));
+
 }
 
 class CardShell extends StatelessWidget {
@@ -9147,10 +9705,8 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                                     store.maxSkillRank);
                                             if (data == null) return;
                                             final levels =
-                                                normalizeGenderSkillLevels(
-                                                    store,
-                                                    data.gender,
-                                                    data.skillLevels);
+                                                excelSkillLevelsForDraft(store, data,
+                                                    isNewCharacter: character == null);
                                             setState(() {
                                               if (name.text.trim().isEmpty) {
                                                 name.text = data.name;
@@ -9216,10 +9772,10 @@ Future<void> showCharacterDialog(BuildContext context, SkillStore store,
                                             if (levels == null ||
                                                 !context.mounted) return;
                                             setState(() {
-                                              if (character == null) {
-                                                importedLevels.clear();
-                                              }
-                                              importedLevels.addAll(levels);
+                                              importedLevels
+                                                ..clear()
+                                                ..addAll(imageSkillLevelsForDraft(
+                                                    store, gender, levels));
                                               importing = null;
                                             });
                                             if (context.mounted) {
@@ -9680,7 +10236,8 @@ Map<String, int> parseCharacterImageOcr(
     // 一重). Accept a larger downward jump when there is enough vertical space
     // between headings; a false 一重 immediately after 十重 stays rejected.
     if (skippedRanks >= 0 &&
-        (skippedRanks <= 2 || y - lastHeaderY >= skippedRanks * 0.025)) {
+        ((rankPositions.isEmpty && header >= 2) ||
+            skippedRanks <= 2 || y - lastHeaderY >= skippedRanks * 0.025)) {
       rankPositions.add((y, header));
       lastHeader = header;
       lastHeaderY = y;
@@ -9688,6 +10245,19 @@ Map<String, int> parseCharacterImageOcr(
   }
   final ordered =
       positioned.length == raw.whereType<Map>().length ? positioned : raw;
+  // If the first visible heading follows a clipped section, infer that
+  // section from the next rank rather than blindly using the current cap.
+  // A lone 一重 OCR fragment is not reliable enough to infer the top rank.
+  final int? firstHeader = rankPositions.isNotEmpty
+      ? rankPositions.first.$2
+      : ordered.whereType<Map>()
+          .map((item) => rankHeaders[normalize(item['text']?.toString() ?? '')])
+          .whereType<int>()
+          .where((rank) => rank >= 2 && rank <= store.maxSkillRank)
+          .firstOrNull;
+  if (firstHeader != null && firstHeader >= 2) {
+    currentRank = math.min(store.maxSkillRank, firstHeader + 1);
+  }
   for (final item in ordered) {
     if (item is! Map) continue;
     final text = item['text']?.toString() ?? '';
@@ -9698,7 +10268,8 @@ Map<String, int> parseCharacterImageOcr(
     final header = rankHeaders[normalizedText];
     if (header != null) {
       if (rankPositions.isNotEmpty) continue;
-      if (header <= currentRank && currentRank - header <= 2) {
+      if (header <= currentRank &&
+          ((levels.isEmpty && header >= 10) || currentRank - header <= 2)) {
         currentRank = header;
       }
       continue;
@@ -9730,12 +10301,11 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
       context: context,
       builder: (context) => StatefulBuilder(builder: (context, setState) {
             int levelFor(Skill skill) => (overrides[skill.name] ?? defaultLevel)
-                .clamp(1, store.maxSkillRank)
+                .clamp(0, store.maxSkillRank)
                 .toInt();
             BossCollectionProgress progressFor(Boss boss) =>
                 bossCollectionProgressForLevels(
                     boss, gender, levelFor, store.maxSkillRank);
-            int rankFor(Boss boss) => progressFor(boss).completedRank;
             final bosses = [...store.bosses];
             if (strategyDescending != null) {
               final originalOrder = <String, int>{
@@ -9758,14 +10328,8 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                 return strategyDescending! ? -comparison : comparison;
               });
             }
-            final collectionBonus =
-                store.thresholdBonusForLevels(gender, levelFor);
             double stat(bool spirit) =>
-                baseCharacterStat + collectionBonus +
-                store.bosses.fold<double>(0, (sum, boss) {
-                  final base = bossStatForGender(boss, gender, spirit);
-                  return sum + base * store._multiplier(rankFor(boss));
-                });
+                store.statForLevels(gender, levelFor, spirit);
             return AlertDialog(
                 title: const Text('角色技能预览'),
                 content: SizedBox(
@@ -9796,7 +10360,7 @@ Future<void> showCharacterDraftPreview(BuildContext context, SkillStore store,
                         Align(
                             alignment: Alignment.centerLeft,
                             child: Text(
-                                '图片识别匹配 $recognizedFromImage 项技能；未匹配的技能仍使用默认重数，请在保存前检查。',
+                                '图片识别匹配 $recognizedFromImage 项技能；未识别到的技能均按未学习（0 重）处理，包括已有角色原先的技能，请在保存前核对。',
                                 style: const TextStyle(
                                     color: muted, fontSize: 12))),
                         const SizedBox(height: 12),
@@ -9998,7 +10562,7 @@ class _DraftPreviewSkillRow extends StatelessWidget {
                     value: value,
                     maxRank: maxSkillRank,
                     width: 82,
-                    allowZero: false,
+                    allowZero: true,
                     onChanged: onChanged))),
         const Expanded(flex: 5, child: SizedBox())
       ]));
@@ -10017,7 +10581,7 @@ Future<bool> showDeleteCharacterDialog(
                         child: const Text('取消')),
                     FilledButton(
                         style: FilledButton.styleFrom(
-                            backgroundColor: Colors.redAccent),
+                            backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
                         onPressed: () {
                           store.removeCharacter(character);
                           Navigator.pop(context, true);

@@ -1,15 +1,22 @@
+import 'dart:math' as math;
 import 'boss_catalog_service.dart';
 import 'training_book.dart';
 
 class AdviceSkill {
-  const AdviceSkill(this.id, this.name, this.rank);
+  const AdviceSkill(this.id, this.name, this.rank, {this.tradable = false});
   final String id;
   final String name;
   final int rank;
+  final bool tradable;
 }
 
 class AdviceBoss {
-  const AdviceBoss(this.id, this.name, this.spirit, this.stamina, this.skills);
+  const AdviceBoss(this.id, this.name, this.spirit, this.stamina, this.skills,
+      {this.weeklyFloors});
+
+  /// Null = map unavailable; empty = not seen on the current challenge route.
+  final List<int>? weeklyFloors;
+  bool get onDuty => weeklyFloors?.isNotEmpty == true;
   final String id;
   final String name;
   final double spirit, stamina;
@@ -21,6 +28,8 @@ class AdviceStep {
   final AdviceBoss boss;
   final AdviceSkill skill;
   final int target;
+  int get sourceTier =>
+      skill.tradable ? 0 : (boss.weeklyFloors == null || boss.onDuty ? 1 : 2);
 }
 
 class UpgradeAdvice {
@@ -28,6 +37,12 @@ class UpgradeAdvice {
   final List<String> goals;
   final List<AdviceStep> steps;
   final double spirit, stamina;
+
+  int get tradableCount => steps.where((s) => s.skill.tradable).length;
+  int get weeklyCount =>
+      steps.where((s) => !s.skill.tradable && s.boss.onDuty).length;
+  int get sourceTier =>
+      steps.fold(0, (tier, s) => math.max(tier, s.sourceTier));
 
   int get rankSteps =>
       steps.fold(0, (sum, step) => sum + step.target - step.skill.rank);
@@ -42,6 +57,26 @@ class UpgradeAdvice {
         (sum, s) =>
             sum + trainingBookCost(s.skill.rank) - trainingBookCost(s.target));
   }
+}
+
+const floorStatTargets = <int, int>{110: 36000, 120: 49500, 130: 72000};
+const customGoalFloor = 0;
+const freeUpgradeFloor = -1;
+typedef StatTarget = ({int spirit, int stamina});
+
+class TargetUpgradePlan {
+  const TargetUpgradePlan(this.label, this.upgrade, this.target,
+      this.currentSpirit, this.currentStamina,
+      {int? staminaTarget})
+      : targetStamina = staminaTarget ?? target;
+  final String label;
+  final UpgradeAdvice upgrade;
+  final int target, targetStamina;
+  final double currentSpirit, currentStamina;
+  double get resultingSpirit => currentSpirit + upgrade.spirit;
+  double get resultingStamina => currentStamina + upgrade.stamina;
+  bool get reached =>
+      resultingSpirit >= target && resultingStamina >= targetStamina;
 }
 
 class StatUpgradeOverview {
@@ -88,7 +123,35 @@ class StatUpgradeOverview {
     return (spirit: spirit, stamina: stamina);
   }
 
-  List<UpgradeAdvice> suggestions() {
+  double currentStat(bool spirit) =>
+      baseCharacterStat +
+      _baseBonus +
+      bosses.fold<double>(
+          0,
+          (sum, boss) =>
+              sum +
+              (spirit ? boss.spirit : boss.stamina) *
+                  _multiplier(_bossRank(boss, const {})));
+
+  List<int> availableGoalFloors() {
+    final spirit = currentStat(true), stamina = currentStat(false);
+    return floorStatTargets.keys
+        .where((floor) =>
+            spirit < floorStatTargets[floor]! ||
+            stamina < floorStatTargets[floor]!)
+        .toList();
+  }
+
+  int defaultGoalFloor() =>
+      availableGoalFloors().firstOrNull ?? freeUpgradeFloor;
+
+  final _suggestionCache = <bool, List<UpgradeAdvice>>{};
+
+  List<UpgradeAdvice> suggestions({bool preferSources = true}) =>
+      _suggestionCache.putIfAbsent(
+          preferSources, () => _buildSuggestions(preferSources));
+
+  List<UpgradeAdvice> _buildSuggestions(bool preferSources) {
     final plans = <String, UpgradeAdvice>{};
     void add(String goal, List<AdviceStep> steps) {
       if (steps.isEmpty) return;
@@ -130,8 +193,14 @@ class StatUpgradeOverview {
       };
       final candidates = _skills.where((e) => e.skill.rank < target).toList()
         ..sort((a, b) {
-          // Minimize the rank deficit; favor finishing bosses when equally close.
-          var result = b.skill.rank.compareTo(a.skill.rank);
+          // Obtainable books first, then closest rank and simultaneous boss reward.
+          var result = preferSources
+              ? AdviceStep(a.boss, a.skill, target)
+                  .sourceTier
+                  .compareTo(AdviceStep(b.boss, b.skill, target).sourceTier)
+              : 0;
+          if (result != 0) return result;
+          result = b.skill.rank.compareTo(a.skill.rank);
           if (result != 0) return result;
           result =
               missingByBoss[a.boss.id]!.compareTo(missingByBoss[b.boss.id]!);
@@ -164,13 +233,141 @@ class StatUpgradeOverview {
 
     return plans.values.toList()
       ..sort((a, b) {
-        var result = a.steps.length.compareTo(b.steps.length);
+        var result = preferSources ? a.sourceTier.compareTo(b.sourceTier) : 0;
+        if (result != 0) return result;
+        result = a.steps.length.compareTo(b.steps.length);
         if (result != 0) return result;
         result = a.rankSteps.compareTo(b.rankSteps);
         if (result != 0) return result;
+        if (preferSources) {
+          result = b.tradableCount.compareTo(a.tradableCount);
+          if (result != 0) return result;
+          result = b.weeklyCount.compareTo(a.weeklyCount);
+          if (result != 0) return result;
+        }
         result = (b.spirit + b.stamina).compareTo(a.spirit + a.stamina);
         if (result != 0) return result;
         return a.goals.first.compareTo(b.goals.first);
       });
+  }
+
+  /// Greedy comparison of independently achievable milestones. Always
+  /// re-evaluate merged changes, so overlapping rank and collection rewards
+  /// are never double-counted. It is a heuristic, not an exhaustive optimum.
+  TargetUpgradePlan? planToward(int target,
+      {int? staminaTarget, bool preferSources = true}) {
+    final staminaGoal = staminaTarget ?? target;
+    final spirit = currentStat(true), stamina = currentStat(false);
+    if (spirit >= target && stamina >= staminaGoal) return null;
+    final candidates = suggestions(preferSources: preferSources);
+    final chosen = <String, AdviceStep>{};
+    var gain = (spirit: 0.0, stamina: 0.0);
+    while (
+        spirit + gain.spirit < target || stamina + gain.stamina < staminaGoal) {
+      final spiritGap = math.max(0.0, target - spirit - gain.spirit);
+      final staminaGap = math.max(0.0, staminaGoal - stamina - gain.stamina);
+      List<AdviceStep>? best;
+      ({double spirit, double stamina})? bestGain;
+      int bestTier = 3;
+      var bestCost = double.infinity;
+      var bestScore = -1.0;
+      var bestReaches = false;
+      for (final candidate in candidates) {
+        final additions = candidate.steps
+            .where(
+                (s) => s.target > (chosen[s.skill.id]?.target ?? s.skill.rank))
+            .toList();
+        if (additions.isEmpty) continue;
+        final tier =
+            additions.fold<int>(0, (x, s) => math.max(x, s.sourceTier));
+        if (preferSources && tier > bestTier) continue;
+        final merged = <String, AdviceStep>{
+          ...chosen,
+          for (final s in additions) s.skill.id: s
+        };
+        final newGain = _gain(merged.values.toList());
+        final useful = math.min(
+                spiritGap, math.max(0.0, newGain.spirit - gain.spirit)) +
+            math.min(staminaGap, math.max(0.0, newGain.stamina - gain.stamina));
+        if (useful <= 0) continue;
+        final cost = additions
+            .fold<int>(
+                0,
+                (sum, s) =>
+                    sum +
+                    s.target -
+                    (chosen[s.skill.id]?.target ?? s.skill.rank))
+            .toDouble();
+        final reaches = spirit + newGain.spirit >= target &&
+            stamina + newGain.stamina >= staminaGoal;
+        final score = useful / cost;
+        final better = best == null ||
+            (preferSources && tier < bestTier) ||
+            ((!preferSources || tier == bestTier) &&
+                ((reaches && !bestReaches) ||
+                    (reaches == bestReaches &&
+                        (reaches ? cost < bestCost : score > bestScore)) ||
+                    (reaches == bestReaches &&
+                        cost == bestCost &&
+                        score > bestScore)));
+        if (!better) continue;
+        best = additions;
+        bestGain = newGain;
+        bestTier = tier;
+        bestCost = cost;
+        bestScore = score;
+        bestReaches = reaches;
+      }
+      if (best == null || bestGain == null) break;
+      for (final step in best) {
+        chosen[step.skill.id] = step;
+      }
+      gain = bestGain;
+    }
+    if (chosen.isEmpty) return null;
+    final steps = chosen.values.toList()
+      ..sort((a, b) {
+        var comparison = a.sourceTier.compareTo(b.sourceTier);
+        if (comparison != 0) return comparison;
+        comparison =
+            (a.target - a.skill.rank).compareTo(b.target - b.skill.rank);
+        return comparison != 0
+            ? comparison
+            : a.skill.name.compareTo(b.skill.name);
+      });
+    final label = preferSources ? '紫书／本周首领优先' : '少升重备选';
+    return TargetUpgradePlan(
+        label,
+        UpgradeAdvice([label], steps, gain.spirit, gain.stamina),
+        target,
+        spirit,
+        stamina,
+        staminaTarget: staminaGoal);
+  }
+
+  List<TargetUpgradePlan> targetPlans(int floor) {
+    final target = floorStatTargets[floor];
+    if (target == null) return [];
+    return targetPlansFor((spirit: target, stamina: target));
+  }
+
+  List<TargetUpgradePlan> targetPlansFor(StatTarget target) {
+    final preferred = planToward(target.spirit, staminaTarget: target.stamina);
+    final alternate = planToward(target.spirit,
+        staminaTarget: target.stamina, preferSources: false);
+    String signature(TargetUpgradePlan plan) {
+      final keys = plan.upgrade.steps
+          .map((s) => '${s.skill.id}:${s.target}')
+          .toList()
+        ..sort();
+      return keys.join('|');
+    }
+
+    return [
+      if (preferred != null) preferred,
+      if (alternate != null &&
+          (preferred == null || signature(preferred) != signature(alternate)))
+        alternate,
+    ];
   }
 }

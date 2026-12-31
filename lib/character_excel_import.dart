@@ -16,7 +16,8 @@ class CharacterExcelData {
 }
 
 class CharacterExcelParser {
-  static CharacterExcelData parse(Uint8List bytes, {int maxSkillRank = currentMaxSkillRank}) {
+  static CharacterExcelData parse(Uint8List bytes,
+      {int maxSkillRank = currentMaxSkillRank}) {
     final archive = ZipDecoder().decodeBytes(bytes);
     String readEntry(String path) {
       final file = archive.findFile(path);
@@ -88,12 +89,27 @@ class CharacterExcelParser {
     }
 
     final levels = <String, int>{};
-    for (var nameRow = 5; nameRow <= 69; nameRow += 2) {
+    // The original template has two rows per boss, starting at row 5.
+    // Discover populated skill rows instead of capping the old catalog at 69.
+    final skillCellPattern = RegExp(r'^([B-G])([0-9]+)$');
+    final rows = <int>{};
+    for (final reference in cells.keys) {
+      final match = skillCellPattern.firstMatch(reference);
+      if (match == null) continue;
+      final row = int.parse(match.group(2)!);
+      if (row >= 5 && row.isOdd) rows.add(row);
+    }
+    for (final nameRow in rows.toList()..sort()) {
       for (final column in const ['B', 'C', 'D', 'E', 'F', 'G']) {
         final skillName = cells['$column$nameRow']?.trim() ?? '';
         if (skillName.isEmpty) continue;
         final parsed = int.tryParse(cells['$column${nameRow + 1}'] ?? '');
-        levels[skillName] = (parsed ?? 1).clamp(1, maxSkillRank).toInt();
+        // Ignore trailing summary rows that have neither a boss label nor
+        // a valid rank, while preserving the original template's defaults.
+        if (nameRow > 69 &&
+            parsed == null &&
+            (cells['A$nameRow'] ?? '').isEmpty) continue;
+        levels[skillName] = (parsed ?? 1).clamp(0, maxSkillRank).toInt();
       }
     }
     return CharacterExcelData(

@@ -1,4 +1,6 @@
 import 'package:baizhan_skill/main.dart';
+import 'package:baizhan_skill/stat_upgrade_advice.dart';
+import 'package:baizhan_skill/boss_catalog_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'stat_upgrade_advice_contract.dart' as contract;
 
@@ -67,6 +69,47 @@ void main() {
           ..addAll(original);
       }
     }
+    store.dispose();
+  });
+
+  test('selected mode is per character and reached presets fall forward', () {
+    final store = SkillStore();
+    final character = CharacterData(
+      id: 'target',
+      name: '角色',
+      gender: '女性',
+      school: '万花',
+      mind: '花间游',
+      position: '输出',
+      levels: {},
+    );
+    final other = CharacterData(
+      id: 'other',
+      name: '另一角色',
+      gender: '女性',
+      school: '万花',
+      mind: '花间游',
+      position: '输出',
+      levels: {},
+    );
+    StatUpgradeOverview overview(double stat) => StatUpgradeOverview([
+          AdviceBoss(
+              'boss', '首领', stat, stat, const [AdviceSkill('id', '技能', 10)]),
+        ], BossStatRules.defaults(), 13);
+    store.setUpgradeTarget(character, 110);
+    expect(store.upgradeTargetFloor(character, overview(1200)), 120);
+    expect(
+        store.upgradeTargetFloor(character, overview(2300)), freeUpgradeFloor);
+    store.setCustomUpgradeTarget(character, (spirit: 75000, stamina: 80000));
+    expect(
+        store.upgradeTargetFloor(character, overview(2300)), customGoalFloor);
+    expect(
+        store.customUpgradeTarget(character), (spirit: 75000, stamina: 80000));
+    store.setUpgradeTarget(character, freeUpgradeFloor);
+    expect(store.upgradeTargetFloor(character, overview(0)), freeUpgradeFloor);
+    expect(
+        store.customUpgradeTarget(character), (spirit: 75000, stamina: 80000));
+    expect(store.upgradeTargetFloor(other, overview(0)), 110);
     store.dispose();
   });
 }

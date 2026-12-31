@@ -66,4 +66,113 @@ void main() {
           .suggestions()
           .isEmpty,
       'fully leveled has no recommendations');
+
+  final sourceOverview = StatUpgradeOverview([
+    const AdviceBoss('purple', '紫书首领', 56, 24, [
+      AdviceSkill('p', '紫书', 10, tradable: true),
+    ], weeklyFloors: []),
+    const AdviceBoss('weekly', '本周首领', 40, 40, [
+      AdviceSkill('w', '本周书', 10),
+    ], weeklyFloors: [
+      100
+    ]),
+    const AdviceBoss('off', '休息首领', 24, 56, [
+      AdviceSkill('o', '休息书', 10),
+    ], weeklyFloors: []),
+  ], rules, 13);
+  final sourcePlans = sourceOverview.suggestions();
+  check(
+      sourcePlans.first.sourceTier == 0 &&
+          sourcePlans.any((p) => p.sourceTier == 1) &&
+          sourcePlans.last.sourceTier == 2,
+      'tradable then weekly then off-duty');
+  for (var i = 1; i < sourcePlans.length; i++) {
+    check(sourcePlans[i - 1].sourceTier <= sourcePlans[i].sourceTier,
+        'source tier order $i');
+  }
+  final target = sourceOverview.currentStat(false).round() + 3000;
+  final targetPlan = sourceOverview.planToward(target)!;
+  final changes = {
+    for (final s in targetPlan.upgrade.steps) s.skill.id: s.target
+  };
+  check(changes.length == targetPlan.upgrade.steps.length,
+      'unique merged skills');
+  final upgraded = StatUpgradeOverview([
+    for (final boss in sourceOverview.bosses)
+      AdviceBoss(
+          boss.id,
+          boss.name,
+          boss.spirit,
+          boss.stamina,
+          [
+            for (final skill in boss.skills)
+              AdviceSkill(skill.id, skill.name, changes[skill.id] ?? skill.rank,
+                  tradable: skill.tradable)
+          ],
+          weeklyFloors: boss.weeklyFloors)
+  ], rules, 13);
+  check(
+      (upgraded.currentStat(true) - targetPlan.resultingSpirit).abs() <
+              0.000001 &&
+          (upgraded.currentStat(false) - targetPlan.resultingStamina).abs() <
+              0.000001,
+      'merged plan attributes exactly match recalculation');
+  check(
+      targetPlan.reached &&
+          targetPlan.resultingSpirit >= target &&
+          targetPlan.resultingStamina >= target,
+      'target checks both attributes');
+  check(
+      sourceOverview.defaultGoalFloor() == 110 &&
+          floorStatTargets[110] == 36000 &&
+          floorStatTargets[120] == 49500 &&
+          floorStatTargets[130] == 72000,
+      'requested floor targets');
+  check(sourceOverview.planToward(1000) == null, 'already reached target');
+  check(
+      !sourceOverview.planToward(72000)!.reached, 'unreachable target honest');
+
+  final customTarget = (
+    spirit: sourceOverview.currentStat(true).ceil() + 1000,
+    stamina: sourceOverview.currentStat(false).ceil() + 4000,
+  );
+  final customPlans = sourceOverview.targetPlansFor(customTarget);
+  check(
+      customPlans.isNotEmpty &&
+          customPlans.every((p) =>
+              p.reached &&
+              p.resultingSpirit >= customTarget.spirit &&
+              p.resultingStamina >= customTarget.stamina),
+      'custom unequal attribute targets');
+  final spiritOnly = sourceOverview.planToward(
+      sourceOverview.currentStat(true).ceil() + 1000,
+      staminaTarget: 1000)!;
+  check(spiritOnly.reached && spiritOnly.targetStamina == 1000,
+      'custom goal can improve only the missing attribute');
+  check(
+      sourceOverview.targetPlans(freeUpgradeFloor).isEmpty &&
+          sourceOverview.suggestions().isNotEmpty,
+      'free mode retains single suggestions');
+
+  StatUpgradeOverview thresholdOverview(double spirit, double stamina) =>
+      StatUpgradeOverview([
+        AdviceBoss('test', '首领', spirit, stamina, const [
+          AdviceSkill('test-skill', '技能', 10),
+        ]),
+      ], rules, 13);
+  final partial = thresholdOverview(2300, 1200);
+  check(
+      partial.availableGoalFloors().join(',') == '120,130' &&
+          partial.defaultGoalFloor() == 120,
+      'hide 110 only when both attributes reach it');
+  final near = thresholdOverview(2300, 1600);
+  check(
+      near.availableGoalFloors().join(',') == '130' &&
+          near.defaultGoalFloor() == 130,
+      'hide 110 and 120, retain 130 if stamina is short');
+  final full = thresholdOverview(2300, 2300);
+  check(
+      full.availableGoalFloors().isEmpty &&
+          full.defaultGoalFloor() == freeUpgradeFloor,
+      'all presets reached defaults to free upgrade');
 }

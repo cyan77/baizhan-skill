@@ -29,6 +29,125 @@ void main() {
     expect(result, {'万花金创药': 13, '阴阳术退散': 12, '火魅指': 11, '画影飞赴': 10});
   });
 
+  test('old ten-rank screenshots still read correctly at rank 13 cap', () {
+    final store = testStore()..maxSkillRank = 13;
+    final raw = [
+      {'text': '十重'},
+      {'text': '万花金创药'},
+      {'text': '九重'},
+      {'text': '阴阳术退散'},
+    ];
+    expect(parseCharacterImageOcr(raw, store, '女性'), {'万花金创药': 10, '阴阳术退散': 9});
+    expect(
+        parseCharacterImageOcr([
+          {'text': '十重', 'x': 0.06, 'y': 0.01},
+          {'text': '万花金创药', 'x': 0.30, 'y': 0.04},
+          {'text': '九重', 'x': 0.06, 'y': 0.06},
+          {'text': '阴阳术退散', 'x': 0.30, 'y': 0.08},
+        ], store, '女性'),
+        {'万花金创药': 10, '阴阳术退散': 9});
+    store.dispose();
+  });
+
+  test('clipped old screenshot infers ten from the next nine-rank heading', () {
+    final store = testStore()..maxSkillRank = 13;
+    expect(
+        parseCharacterImageOcr([
+          {'text': '万花金创药'},
+          {'text': '九重'},
+          {'text': '阴阳术退散'},
+        ], store, '女性'),
+        {'万花金创药': 10, '阴阳术退散': 9});
+    expect(
+        parseCharacterImageOcr([
+          {'text': '万花金创药', 'x': 0.30, 'y': 0.03},
+          {'text': '九重', 'x': 0.06, 'y': 0.06},
+          {'text': '阴阳术退散', 'x': 0.30, 'y': 0.08},
+        ], store, '女性'),
+        {'万花金创药': 10, '阴阳术退散': 9});
+    store.dispose();
+  });
+
+  test('image snapshot zeroes missing ranks and preview matches saved stats',
+      () {
+    final store = testStore()..maxSkillRank = 13;
+    final recognized = parseCharacterImageOcr([
+      {'text': '十三重'},
+      {'text': '万花金创药'},
+      {'text': '十二重'},
+      {'text': '阴阳术退散'},
+      {'text': '十一重'},
+      {'text': '火魅指'},
+    ], store, '女性');
+    final draft = imageSkillLevelsForDraft(store, '女性', recognized);
+    expect(draft, {
+      '万花金创药': 13,
+      '阴阳术退散': 12,
+      '火魅指': 11,
+      '画影飞赴': 0,
+    });
+
+    final previewSpirit =
+        store.statForLevels('女性', (s) => draft[s.name] ?? 0, true);
+    final previewStamina =
+        store.statForLevels('女性', (s) => draft[s.name] ?? 0, false);
+    final expected =
+        1000 + store.statRules.collectionBonus([13, 12, 11, 0], 13);
+    expect(previewSpirit, expected);
+    expect(previewStamina, expected);
+    store.addCharacter(
+        name: '图片角色',
+        gender: '女性',
+        school: '未设置',
+        mind: '未设置',
+        position: '输出',
+        initialSkillLevel: 10);
+    final character = store.characters.single;
+    expect(character.levels['four'], 10);
+    store.updateCharacter(character,
+        name: character.name,
+        gender: character.gender,
+        school: character.school,
+        mind: character.mind,
+        position: character.position,
+        swapPoints: 0,
+        weeklyCompleted: false,
+        skillLevelsByName: draft);
+    expect(character.levels['four'], 0);
+    expect(store.stat(character.id, true), previewSpirit);
+    expect(store.stat(character.id, false), previewStamina);
+    final overview = store.upgradeOverview(character);
+    expect([
+      overview.exactCount(11),
+      overview.exactCount(12),
+      overview.exactCount(13)
+    ], [
+      1,
+      1,
+      1
+    ]);
+    store.addCharacter(
+        name: '新角色',
+        gender: '女性',
+        school: '未设置',
+        mind: '未设置',
+        position: '输出',
+        skillLevelsByName: draft);
+    expect(store.characters.last.levels['four'], 0);
+    expect(store.stat(store.characters.last.id, true), previewSpirit);
+    store.dispose();
+  });
+
+  test('an image with no recognized skills raises an error', () {
+    final store = testStore()..maxSkillRank = 13;
+    expect(
+        () => parseCharacterImageOcr([
+              {'text': '不相关文字'}
+            ], store, '女性'),
+        throwsFormatException);
+    store.dispose();
+  });
+
   test('assumes the clipped first section is ten ranks', () {
     final result = parseCharacterImageOcr([
       {'text': '万花金创药'},
@@ -69,7 +188,8 @@ void main() {
     expect(result['火魅指'], 9);
   });
 
-  test('assigns three-column skills by heading position, not OCR line order', () {
+  test('assigns three-column skills by heading position, not OCR line order',
+      () {
     final result = parseCharacterImageOcr([
       {'text': '火魅指', 'x': 0.75, 'y': 0.34},
       {'text': '画影飞赴', 'x': 0.35, 'y': 0.54},

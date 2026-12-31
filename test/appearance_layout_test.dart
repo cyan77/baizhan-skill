@@ -52,6 +52,43 @@ void main() {
     expect(tapped, isTrue);
   });
 
+  for (final width in [1100.0, 390.0]) {
+    testWidgets('home add character is right-aligned with filters at $width',
+        (tester) async {
+      await tester.binding.setSurfaceSize(Size(width, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = SkillStore();
+      store.characters.add(CharacterData(
+          id: 'test',
+          name: '测试角色',
+          gender: '女性',
+          school: '万花',
+          mind: '花间游',
+          position: '输出',
+          levels: {}));
+      store.selectedCharacterId = 'test';
+      await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: HomePage(store: store))));
+      await tester.pumpAndSettle();
+      final add = find.text('添加角色');
+      final reset = find.text('重置筛选');
+      final apply = find.text('重新筛选');
+      expect(add, findsOneWidget);
+      expect(find.descendant(of: find.byType(CharacterSwitcher), matching: add),
+          findsNothing);
+      expect(tester.getCenter(add).dy, closeTo(tester.getCenter(reset).dy, 1));
+      expect(
+          tester.getCenter(apply).dy, closeTo(tester.getCenter(reset).dy, 1));
+      expect(
+          tester.getRect(add).left, greaterThan(tester.getRect(reset).right));
+      final contentRight = width - (width < 640 ? 16 : 26);
+      expect(contentRight - tester.getRect(add).right, lessThan(24));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      store.dispose();
+    });
+  }
+
   testWidgets('home metrics wrap into two columns at mobile width',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -68,13 +105,20 @@ void main() {
     );
     store.characters.add(character);
     store.selectedCharacterId = character.id;
-    await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: HomePage(store: store))));
+    await tester
+        .pumpWidget(MaterialApp(home: Scaffold(body: HomePage(store: store))));
     await tester.pumpAndSettle();
 
     final spirit = tester.getRect(find.widgetWithText(MetricCard, '精神值'));
     final stamina = tester.getRect(find.widgetWithText(MetricCard, '耐力值'));
     final books = tester.getRect(find.byType(HomeBookNeeds));
+    expect(spirit.height, 64);
+    expect(stamina.height, 64);
+    expect(books.height, 64);
+    expect(tester.widget<MetricCard>(find.widgetWithText(MetricCard, '精神值')).flat, isTrue);
+    final collection = find.widgetWithText(MetricCard, '重要技能收集进度');
+    expect(tester.getSize(collection).height, 56);
+    expect(tester.widget<MetricCard>(collection).flat, isTrue);
     expect(spirit.top, stamina.top);
     expect(books.top, greaterThan(spirit.bottom));
     expect(books.width, greaterThan(spirit.width));
