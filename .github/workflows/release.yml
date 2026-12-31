@@ -202,8 +202,21 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.release-metadata.outputs.tag }}
         run: |
+          mkdir -p release-ready
           for asset in "BaizhanSkill-Windows-x64-${RELEASE_TAG}.zip" "BaizhanSkill-Windows-x64-Setup-${RELEASE_TAG}.exe" "BaizhanSkill-macOS-Setup-${RELEASE_TAG}.pkg"; do
-            test -s "release-assets/$asset" || { echo "Missing release asset: $asset"; exit 1; }
+            # download-artifact preserves paths relative to the uploaded common
+            # ancestor (the Windows installer is under installer/output).
+            matches=()
+            while IFS= read -r -d '' match; do
+              matches+=("$match")
+            done < <(find release-assets -type f -name "$asset" -print0)
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              echo "Expected one release asset named $asset, found ${#matches[@]}" >&2
+              exit 1
+            fi
+            test -s "${matches[0]}" || { echo "Empty release asset: $asset"; exit 1; }
+            cp -- "${matches[0]}" "release-ready/$asset"
+            echo "Verified ${matches[0]} -> release-ready/$asset"
           done
 
       - name: Publish GitHub Release
@@ -213,4 +226,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: ${{ steps.release-metadata.outputs.title }}
           body_path: release-notes.md
-          files: release-assets/**/*
+          files: release-ready/*
+          fail_on_unmatched_files: true
