@@ -52,6 +52,34 @@ void main() {
     expect(tapped, isTrue);
   });
 
+  testWidgets('compact metric fits narrow cells and large text without overflow',
+      (tester) async {
+    var tapped = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: Center(
+            child: MetricCard(
+              width: 130,
+              height: 56,
+              flat: true,
+              label: '可交易技能收集进度',
+              value: '123456/123456',
+              accent: purple,
+              icon: Icons.auto_awesome_outlined,
+              onTap: () => tapped = true,
+            ),
+          ),
+        ),
+      ),
+    ));
+    expect(tester.getSize(find.byType(MetricCard)).height, 56);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('123456/123456'));
+    expect(tapped, isTrue);
+  });
+
   for (final width in [1100.0, 390.0]) {
     testWidgets('home add character is right-aligned with filters at $width',
         (tester) async {

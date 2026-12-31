@@ -9151,25 +9151,53 @@ class MetricCard extends StatelessWidget {
                       ])))));
   Widget _flatMetric() => SizedBox(
       width: width ?? 180,
-      height: height,
+      // A flat metric always has a bounded height so both text lines
+      // can scale within their allocated space at larger text scales.
+      height: height ?? 56,
       child: InkWell(
         onTap: onTap,
         splashFactory: NoSplash.splashFactory,
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: muted, fontSize: 12)),
-            const SizedBox(height: 3),
-            Row(children: [
-              Expanded(child: FittedBox(fit: BoxFit.scaleDown,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Flexible(
+                flex: 4,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text(value, style: const TextStyle(
-                      color: ink, fontSize: 20, fontWeight: FontWeight.w600)))),
-              if (onTap != null) const Icon(Icons.chevron_right, size: 15, color: muted),
-            ]),
-          ])),
+                  child: Text(label,
+                      maxLines: 1,
+                      style: const TextStyle(color: muted, fontSize: 12)),
+                ),
+              ),
+              const SizedBox(height: 3),
+              Expanded(
+                flex: 6,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(value,
+                            maxLines: 1,
+                            style: const TextStyle(
+                                color: ink,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                    if (onTap != null)
+                      const Icon(Icons.chevron_right, size: 15, color: muted),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ));
 
 }
